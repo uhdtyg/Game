@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>George's Restaurant - Apollo Bay</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #12283a; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; font-family: system-ui, sans-serif; color: #fff8e8; }
+  #canvas { width: min(100vw, 177.778vh) !important; height: min(56.25vw, 100vh) !important; display: block; outline: none; }
+  #load { position: fixed; inset: 0; background: #183e5c; display: flex; flex-direction: column;
+          align-items: center; justify-content: center; gap: 18px; text-align: center; padding: 20px; }
+  #load h1 { margin: 0; font-size: 44px; }
+  #bar { width: min(340px, 80vw); height: 16px; border-radius: 9px; background: #0e283e; overflow: hidden; }
+  #fill { width: 3%; height: 100%; background: #f4b43c; transition: width .2s; }
+  #msg { max-width: 620px; }
+</style>
+</head>
+<body>
+<canvas id="canvas" width="1280" height="720" tabindex="0"></canvas>
+<div id="load"><h1>George's Restaurant</h1><div id="bar"><div id="fill"></div></div><div id="msg" role="status">Warming up the kitchen...</div></div>
+<script>
+const FILES = /*FILES*/{};
+const msg = document.getElementById("msg"), fill = document.getElementById("fill");
+const progress = (p, t) => { fill.style.width = p * 100 + "%"; if (t) msg.textContent = t; };
+const pause = () => new Promise(r => setTimeout(r));
+
+async function unpack(name) {               // base64 + gzip -> bytes
+  const bin = atob(FILES[name]), raw = new Uint8Array(bin.length);
+  delete FILES[name];
+  for (let i = 0; i < bin.length; i++) raw[i] = bin.charCodeAt(i);
+  const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+window.saveStore = {                        // storage can be blocked by browser settings
+  get(k) { try { return localStorage.getItem(k) || ""; } catch { return ""; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+
+window.webaudio = {
+  ctx: null, out: null, clips: {}, music: null, wantMusic: false, muted: false,
+  async load(bytes) {                       // clips: [u32 header length][json {name:[start,count]}][int16 mono]
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const n = new DataView(bytes.buffer).getUint32(0, true);
+    const head = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + n)));
+    const pcm = new Int16Array(bytes.slice(4 + n).buffer);
+    this.ctx = new AC();
+    this.out = this.ctx.createGain();
+    this.out.connect(this.ctx.destination);
+    for (const [name, [start, count]] of Object.entries(head)) {
+      const buf = this.ctx.createBuffer(1, count, 22050), d = buf.getChannelData(0);
+      for (let i = 0; i < count; i++) d[i] = pcm[start + i] / 32768;
+      this.clips[name] = buf;
+    }
+    const wake = () => { if (!document.hidden) this.ctx.resume().catch(() => {}); };
+    for (const e of ["pointerdown", "pointerup", "keydown"]) window.addEventListener(e, wake, true);
+    document.addEventListener("visibilitychange", () => document.hidden ? this.ctx.suspend() : wake());
+  },
+  start(name, loop) {
+    if (!this.ctx || !this.clips[name]) return null;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.clips[name]; src.loop = loop;
+    src.connect(this.out); src.start();
+    return src;
+  },
+  play(name) { if (!this.muted && this.ctx && this.ctx.state === "running") this.start(name, false); },
+  setMuted(m) { this.muted = m; if (this.out) this.out.gain.value = m ? 0 : 1; },
+  startMusic() { if (!this.music) this.music = this.start("music", true); },
+  stopMusic() { if (this.music) { this.music.stop(); this.music = null; } },
+};
+
+function runScript(bytes) {
+  const s = document.createElement("script");
+  s.textContent = new TextDecoder().decode(bytes);
+  document.head.append(s);
+}
+
+(async () => {
+  if (typeof DecompressionStream === "undefined" || typeof WebAssembly === "undefined")
+    throw new Error("This browser is too old. Please update it, or use a current Chrome, Edge, Firefox or Safari.");
+  // Pyodide asks for its parts by address; answer from this page so nothing is downloaded.
+  const BASE = "https://packed.invalid/", parts = {};
+  const types = { "pyodide.asm.wasm": "application/wasm", "pyodide-lock.json": "application/json" };
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (req, opt) => {
+    const url = String(req && req.url || req);
+    if (!url.startsWith(BASE)) return realFetch(req, opt);
+    const name = url.slice(BASE.length), body = parts[name];
+    return body ? new Response(body, { headers: { "Content-Type": types[name] || "application/octet-stream" } })
+                : new Response("", { status: 404 });
+  };
+  for (const n of ["pyodide.asm.wasm", "python_stdlib.zip", "pyodide-lock.json", "WHEEL"]) parts[n] = await unpack(n);
+  progress(.15);
+  runScript(await unpack("pyodide.asm.js"));
+  runScript(await unpack("pyodide.js"));
+  await pause();
+  const py = await loadPyodide({ indexURL: BASE });
+  progress(.4, "Firing up the grill...");
+  py._api._skip_unwind_fatal_error = true;
+  py.canvas.setCanvas2D(document.getElementById("canvas"));
+  py.unpackArchive(await unpack("game.zip"), "zip", { extractDir: "/home/pyodide/game" });
+  await py.loadPackage(BASE + "WHEEL", { checkIntegrity: false });
+  await window.webaudio.load(await unpack("sounds.bin")).catch(() => {});
+  progress(.5, "Prepping the ingredients...");
+  await pause();
+  py.runPython("import sys; sys.path.insert(0, '/home/pyodide/game'); import web_main");
+  const main = py.pyimport("web_main");
+  for (let p = 0; p < 1;) { p = main.warm_some(); progress(.5 + p / 2); await pause(); }
+  const frame = main.frame;
+  frame(0);
+  document.getElementById("load").remove();
+  const canvas = document.getElementById("canvas");
+  canvas.focus();
+  canvas.addEventListener("contextmenu", e => e.preventDefault());
+  let last = performance.now();
+  const tick = now => {
+    const dt = Math.max(0, (now - last) / 1000);
+    last = now;
+    try { frame(dt); } catch (e) { fail(e); return; }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  window.gameReady = main;
+})().catch(fail);
+
+function fail(e) {
+  console.error(e);
+  let box = document.getElementById("load");
+  if (!box) { box = document.createElement("div"); box.id = "load"; document.body.append(box); }
+  box.textContent = "Sorry, the game stopped: " + String(e.message || e).trim().split("\n").pop() + ". Reload the page to try again.";
+}
+</script>
+</body>
+</html>

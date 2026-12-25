@@ -1,5 +1,6 @@
 """Window, screens, input and HUD. Game rules live in sim.py, drawing in art_*.py."""
 import os
+import sys
 
 import pygame
 
@@ -8,9 +9,12 @@ from .sound import Sound
 
 SAVE_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "save.json")
 
+WEB = sys.platform == "emscripten"      # running inside a browser page, see web/
+
 NAVY, CREAM, INK = (24, 62, 92), (255, 248, 232), (44, 42, 48)
 BLUE, GOLD, GREEN, RED = (38, 120, 176), (244, 180, 60), (62, 158, 92), (208, 70, 58)
 GREY = (150, 146, 140)
+KITCHEN_Y = 348                         # below the counter top: appliances, boards and bins
 
 _fonts = {}
 
@@ -72,6 +76,8 @@ class App:
         pygame.init()
         pygame.display.set_caption(D.TITLE)
         try:
+            if WEB:                     # the page scales the canvas itself
+                raise pygame.error("no SCALED")
             self.screen = pygame.display.set_mode((D.W, D.H), pygame.SCALED | pygame.RESIZABLE)
         except pygame.error:
             self.screen = pygame.display.set_mode((D.W, D.H))
@@ -87,6 +93,7 @@ class App:
         self.buttons = []           # (rect, callback), rebuilt every frame
         self.popups = []            # [text, x, y, good, age]
         self.confirm_new = False
+        self.layers_for = None      # game the cached play_layers pictures belong to
         self.running = True
         self.warm = self.warm_list()
         self.set_icon()
@@ -119,14 +126,16 @@ class App:
     # ------------------------------------------------------------- main loop
     def run(self):
         while self.running:
-            dt = min(self.clock.tick(D.FPS) / 1000, 0.1)
-            for ev in pygame.event.get():
-                self.handle(ev)
-            self.mouse = pygame.mouse.get_pos()
-            self.update(dt)
-            self.draw()
-            pygame.display.flip()
+            self.step(self.clock.tick(D.FPS) / 1000)
         pygame.quit()
+
+    def step(self, dt):
+        for ev in pygame.event.get():
+            self.handle(ev)
+        self.mouse = pygame.mouse.get_pos()
+        self.update(min(dt, 0.1))
+        self.draw()
+        pygame.display.flip()
 
     def handle(self, ev):
         if ev.type == pygame.QUIT:
@@ -145,7 +154,7 @@ class App:
     def key(self, k):
         if k == pygame.K_m:
             self.sound.set_muted(not self.sound.muted)
-        elif k == pygame.K_F11:
+        elif k == pygame.K_F11 and not WEB:
             pygame.display.toggle_fullscreen()
         elif k == pygame.K_ESCAPE:
             if self.state in ("play", "pause"):
@@ -285,22 +294,23 @@ class App:
         started = p["day"] > 1 or p["money"] > 0
         y = 372
         if self.confirm_new or not started:
-            panel(s, (440, y - 20, 400, 292))
+            panel(s, (440, y - 20, 400, 232 if WEB and not started else 292))
             text(s, "Start over? Your save is replaced" if started else "Choose a pace", 27, NAVY,
                  (640, y + 6), "center", 370)
             for i, (d, c) in enumerate((("easy", GREEN), ("normal", BLUE), ("hard", RED))):
                 self.button((490, y + 28 + i * 60, 300, 48), d.capitalize(), lambda d=d: self.new_game(d), c)
             if started:
                 self.button((490, y + 212, 300, 42), "Back", lambda: setattr(self, "confirm_new", False), GREY, 26)
-            else:
+            elif not WEB:
                 self.button((490, y + 212, 300, 42), "Quit", lambda: setattr(self, "running", False), GREY, 26)
         else:
-            panel(s, (440, y - 20, 400, 292))
+            panel(s, (440, y - 20, 400, 222 if WEB else 292))
             self.button((490, y, 300, 54), f"Continue - Day {p['day']}", lambda: self.go("intro"), GREEN)
             self.button((490, y + 68, 300, 48), "New game", lambda: setattr(self, "confirm_new", True))
             self.button((490, y + 130, 300, 48), "How to play", lambda: self.go("help"))
-            self.button((490, y + 192, 300, 48), "Quit", lambda: setattr(self, "running", False), GREY)
-        text(s, "Unofficial fan game. M mutes, F11 full screen.", 18, (255, 255, 255), (1268, 706), "bottomright")
+            if not WEB:
+                self.button((490, y + 192, 300, 48), "Quit", lambda: setattr(self, "running", False), GREY)
+        text(s, "Unofficial fan game. M mutes" + ("." if WEB else ", F11 full screen."), 18, (255, 255, 255), (1268, 706), "bottomright")
 
     def draw_help(self):
         s = self.screen
@@ -407,11 +417,15 @@ class App:
         s, g, m = self.screen, self.game, self.mouse
         active = self.state == "play"
         length = D.day_config(g.day)["length"]
-        art_scene.draw_background(s, self.t, max(0.0, min(1.0, 1 - g.time_left / length)))
+        room, kitchen = self.play_layers(g, max(0.0, min(1.0, 1 - g.time_left / length)))
+        s.blit(room, (0, 0), (0, 0, D.W, KITCHEN_Y))
+        s.set_clip((0, 0, D.W, KITCHEN_Y))
         for i, c in enumerate(g.customers):
             if c:
                 art_scene.draw_customer(s, c.look, D.CUSTOMER_X[i], D.COUNTER_Y + 8, c.mood, c.state, self.t)
         art_scene.draw_counter(s)
+        s.set_clip(None)
+        s.blit(kitchen, (0, KITCHEN_Y))
 
         wanted = set()          # ingredients of the order under the mouse get outlined
         for i, c in enumerate(g.customers):
@@ -422,7 +436,8 @@ class App:
                 self.draw_bubble(i, c, over and (g.hand is not None or g.hand_board is not None))
 
         for name, slots in g.stations.items():
-            art_scene.draw_station(s, name, slots, self.t, len(slots))
+            if any(slot.item for slot in slots):
+                art_scene.draw_station(s, name, slots, self.t, len(slots))
             for i, slot in enumerate(slots):
                 r = pygame.Rect(D.slot_rect(name, i))
                 if slot.item:
@@ -435,11 +450,16 @@ class App:
                 if active and r.collidepoint(m) or self.can_cook(name, slot):
                     pygame.draw.rect(s, GOLD, r, 3, border_radius=10)
 
-        art_scene.draw_trash(s, hit(D.TRASH_RECT, m))
+        if hit(D.TRASH_RECT, m):
+            s.set_clip(D.TRASH_RECT)            # the open lid must not sit on top of the closed one
+            art_scene.draw_background(s, self.t, 0)
+            art_scene.draw_trash(s, True)
+            s.set_clip(None)
         for i, b in enumerate(g.boards):
             r = pygame.Rect(D.BOARD_RECTS[i])
             match = g.board_match(i)
-            art_scene.draw_board(s, i, r.collidepoint(m) or g.hand is not None)
+            if r.collidepoint(m) or g.hand is not None:
+                art_scene.draw_board(s, i, True)
             if g.hand_board != i:
                 art_food.draw_board_items(s, b.items, r)
             if match:
@@ -451,14 +471,9 @@ class App:
 
         unlocked = D.unlocked_ingredients(g.day)
         for ing, r in D.BIN_RECTS.items():
-            locked = ing not in unlocked
-            art_scene.draw_bin(s, r, hit(r, m) and not locked, locked)
-            if not locked:
-                x, y, w, h = r
-                art_food.draw_ingredient(s, ing, "raw", x + 24, y + h // 2, 40)
-                lines = wrap(D.INGREDIENTS[ing][0], 18, w - 50)
-                for j, l in enumerate(lines):
-                    text(s, l, 18, INK, (x + 47, y + h // 2 + (j - (len(lines) - 1) / 2) * 14), "midleft", w - 50)
+            if ing in unlocked:
+                if hit(r, m):
+                    self.draw_ingredient_bin(s, ing, True)
                 if ing in wanted:
                     pygame.draw.rect(s, GREEN, r, 3, border_radius=8)
 
@@ -480,6 +495,41 @@ class App:
                     art_food.draw_dish(s, match[0], match[1], m[0] + 12, m[1] + 12, 84)
                 else:
                     art_food.draw_board_items(s, g.boards[g.hand_board].items, (m[0] - 90, m[1] - 30, 200, 70))
+
+    def draw_ingredient_bin(self, s, ing, hover):
+        x, y, w, h = D.BIN_RECTS[ing]
+        art_scene.draw_bin(s, (x, y, w, h), hover, False)
+        art_food.draw_ingredient(s, ing, "raw", x + 24, y + h // 2, 40)
+        lines = wrap(D.INGREDIENTS[ing][0], 18, w - 50)
+        for j, l in enumerate(lines):
+            text(s, l, 18, INK, (x + 47, y + h // 2 + (j - (len(lines) - 1) / 2) * 14), "midleft", w - 50)
+
+    def play_layers(self, g, day_progress):
+        """(room, kitchen) pictures. The kitchen never changes within a day; the view
+        outside only drifts, so it is redrawn a few times a second."""
+        if self.layers_for is not g:
+            self.layers_for = g
+            self.room = pygame.Surface((D.W, D.H)).convert()
+            self.room_time = None
+            full = pygame.Surface((D.W, D.H)).convert()
+            art_scene.draw_background(full, self.t, day_progress)
+            art_scene.draw_counter(full)
+            for name, slots in g.stations.items():
+                art_scene.draw_station(full, name, [], self.t, len(slots))
+            art_scene.draw_trash(full, False)
+            for i in range(len(g.boards)):
+                art_scene.draw_board(full, i, False)
+            unlocked = D.unlocked_ingredients(g.day)
+            for ing, r in D.BIN_RECTS.items():
+                if ing in unlocked:
+                    self.draw_ingredient_bin(full, ing, False)
+                else:
+                    art_scene.draw_bin(full, r, False, True)
+            self.kitchen = full.subsurface((0, KITCHEN_Y, D.W, D.H - KITCHEN_Y)).copy()
+        if self.room_time is None or self.t - self.room_time >= 0.05:
+            self.room_time = self.t
+            art_scene.draw_background(self.room, self.t, day_progress)
+        return self.room, self.kitchen
 
     def can_cook(self, name, slot):
         g = self.game

@@ -81,4 +81,7 @@ snapshot: {day,time_left,length,phase,target,earned,mode,mine:{sections,unlocked
  customers:[null|{id,look,patience,max_patience,state,leave_timer,order:[{recipe,gf,done,section}]}], stations:{name:[{item,elapsed,cook_time,owner}]},
  workers:[{id,sections,bot,earned}]}   item = null | {kind,state,toppings}
 
-## hostlib.py server, app/net client: owned by the main session
+## Around it
+`room.py` Room: players, lobby, running day, results; connection-agnostic, sockets need send(dict), close(), backed_up.
+`hostlib.py` serves it over Wi-Fi; `web/web_main.py` HostLink runs it in the hosting browser. `net.py` RemoteGame is the client side,
+`multi.py` its screens. `ui.is_touch()` switches to finger-sized layouts.

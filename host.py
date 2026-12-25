@@ -26,6 +26,6 @@ def make_launcher(program):
 if __name__ == "__main__":
     if sys.platform == "darwin":
         make_launcher(pathlib.Path(sys.argv[0]).resolve())
-    built = pathlib.Path(__file__).with_name("georges_restaurant.html")
+    built = pathlib.Path(__file__).with_name("site") / "georges_restaurant.html"
     page = built.read_bytes() if built.exists() else pkgutil.get_data("georges", "page.html")  # packed in the .pyz
     hostlib.main(page, open_browser="--no-browser" not in sys.argv)

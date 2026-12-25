@@ -6,20 +6,25 @@ import pygame
 
 from . import art_food, art_scene, data as D, net
 from .ui import (CHARCOAL, CREAM, GOLD, GREEN, GREY, INK, KITCHEN_Y, RED, SLATE,
-                 font, money, panel, shade, text, wrap)
+                 font, is_touch, money, panel, shade, text, wrap)
 
 MODES = {
-    "mixed": ("Team goal, own profit", "Reach the goal together. Each player keeps what their sections earn."),
-    "shared": ("Shared bank", "One goal and one bank for the whole team."),
-    "versus": ("Versus", "No team goal. The biggest profit wins the day."),
+    "mixed": ("Team goal, own profit", "Keep what you earn."),
+    "shared": ("Shared bank", "One bank for everyone."),
+    "versus": ("Versus", "Biggest profit wins."),
 }
 DIFFICULTY = {"easy": GREEN, "normal": SLATE, "hard": RED}
 RETRY = 1.5                 # seconds between attempts to reach the host again
+GIVE_UP = 45                # seconds until a host who vanished is taken to have closed
 
 
 class Multiplayer:
     def init_multiplayer(self):
-        self.link = None            # set by the browser version when the page came from a host
+        self.link = None            # the connection in use, see net.py
+        self.online = False         # can this copy host and join by room code?
+        self.hosting = False
+        self.room_code = ""
+        self.gone_for = 0.0         # seconds without the host
         self.net = False            # taking part in a hosted kitchen?
         self.pid = self.token = None
         self.my_name = ""
@@ -31,15 +36,28 @@ class Multiplayer:
 
     # ------------------------------------------------------------ connection
     def open_multiplayer(self):
-        self.go("join" if self.link else "hostinfo")
+        self.go("join" if self.link or self.online else "hostinfo")
 
     def ask_name(self):
         """The browser version asks for a name here."""
 
+    def ask_code(self):
+        """The browser version asks for a room code here."""
+
+    def host_online(self):
+        """Browser version: open a kitchen in this browser."""
+
+    def join_online(self):
+        """Browser version: join the kitchen with self.room_code."""
+
+    def invite(self):
+        """Browser version: share or copy the link to this room."""
+
     def join(self):
+        self.gone_for = 0.0
         self.net, self.net_phase, self.offline = True, None, False
         self.game = None
-        self.say("Joining the kitchen...", 60)
+        self.say("Opening the kitchen..." if self.hosting else "Joining the kitchen...", 60)
         self.link.connect()
 
     def leave_kitchen(self, notice=""):
@@ -61,6 +79,9 @@ class Multiplayer:
             if not self.net:
                 return
         if self.offline:
+            self.gone_for += dt
+            if self.gone_for > GIVE_UP:
+                return self.leave_kitchen("The kitchen has closed")
             self.retry_in -= dt
             if self.retry_in <= 0:
                 self.retry_in = RETRY
@@ -74,9 +95,9 @@ class Multiplayer:
             self.tell_host("join", name=self.my_name, token=self.token)
         elif kind == "closed":
             if self.token is None:
-                self.leave_kitchen("Could not reach the kitchen. Is the host still running?")
+                self.leave_kitchen(m.get("why") or "Could not reach the kitchen. Is the host still running?")
             elif not self.offline:
-                self.offline, self.retry_in = True, RETRY
+                self.offline, self.retry_in, self.gone_for = True, RETRY, 0.0
         elif kind == "hello":
             self.pid, self.token, self.my_name = m["pid"], m["token"], m["name"]
             self.offline = False
@@ -145,11 +166,10 @@ class Multiplayer:
         s = self.screen
         self.backdrop()
         panel(s, (190, 110, 900, 490))
-        text(s, "Play together on one Wi-Fi", 50, CHARCOAL, (640, 160), "center")
+        text(s, "Play together", 50, CHARCOAL, (640, 160), "center")
         lines = ["Up to 6 people share one kitchen. Everyone runs their own sections, on their own screen.",
-                 "One person hosts by running the file georges_multiplayer.pyz on their computer.",
-                 "It shows a web address. Everyone else on the same Wi-Fi types it into their browser.",
-                 "This copy of the game was opened from a file, so it can only be played alone."]
+                 "Playing together works in the browser version: open georges_restaurant.html.",
+                 "Host a kitchen there and share the room code with your friends."]
         y = 232
         for line in lines:
             for part in wrap(line, 28, 800):
@@ -161,14 +181,23 @@ class Multiplayer:
     def draw_join(self):
         s = self.screen
         self.backdrop()
-        panel(s, (390, 190, 500, 340))
-        text(s, "Join the kitchen", 50, CHARCOAL, (640, 240), "center")
-        text(s, "Your name", 27, INK, (640, 296), "center")
-        self.button((490, 318, 300, 50), self.my_name or "Type a name", self.ask_name, SLATE)
-        self.button((490, 390, 300, 54), "Join", self.join, GREEN, enabled=bool(self.my_name) and not self.net)
-        self.button((490, 462, 300, 44), "Back", lambda: self.go("title"), GREY, 27)
+        ready = bool(self.my_name) and not self.net
+        panel(s, (340, 110, 600, 500))
+        text(s, "Play together", 50, CHARCOAL, (640, 158), "center")
+        text(s, "Your name", 27, INK, (640, 206), "center")
+        self.button((490, 226, 300, 50), self.my_name or "Type a name", self.ask_name, SLATE if self.my_name else GOLD)
+        if self.online:
+            text(s, "Got a room code?", 27, INK, (640, 316), "center")
+            self.button((390, 336, 240, 54), self.room_code or "Type the code", self.ask_code, SLATE)
+            self.button((650, 336, 240, 54), "Join", self.join_online, GREEN, enabled=ready and bool(self.room_code))
+            text(s, "Or start your own", 27, INK, (640, 428), "center")
+            self.button((390, 448, 500, 54), "Host a kitchen", self.host_online, GREEN, enabled=ready)
+        else:
+            text(s, "This kitchen is on your Wi-Fi", 27, INK, (640, 356), "center")
+            self.button((390, 384, 500, 54), "Join", self.join, GREEN, enabled=ready)
+        self.button((490, 536, 300, 48), "Back", lambda: self.go("title"), GREY, 27, not self.net)
         if self.notice[1] > 0:
-            self.draw_notice(580)
+            self.draw_notice(656)
 
     def draw_watch(self):
         s = self.screen
@@ -185,7 +214,12 @@ class Multiplayer:
         self.backdrop()
         pygame.draw.rect(s, CHARCOAL, (0, 0, D.W, 50))
         text(s, f"Day {l['day']}  {D.DAY_NAMES[(l['day'] - 1) % 7]}", 38, CREAM, (16, 25), "midleft")
-        text(s, f"Others join at  {self.kitchen_info['address']}", 28, GOLD, (640, 25), "center")
+        code = self.kitchen_info["code"]
+        if code:
+            text(s, f"Room code  {code}", 38, GOLD, (560, 25), "center")
+            self.button((744, 6, 200, 36), "Invite friends", self.invite, GREEN, 27)
+        else:
+            text(s, f"Others join at  {self.kitchen_info['address']}", 28, GOLD, (640, 25), "center")
         self.button((1030, 9, 126, 32), "Recipes", lambda: self.open_recipes("lobby"), SLATE, 25)
         self.button((1164, 9, 104, 32), "Leave", self.leave_kitchen, GREY, 25)
         for i, sid in enumerate(D.SECTIONS):
@@ -205,7 +239,7 @@ class Multiplayer:
             art_food.draw_dish(s, dish, False, r.x + 34 + i * 54, r.bottom - 82, 48)
         pygame.draw.rect(s, colour, (r.x, r.y, r.w, 30))
         text(s, name, 28, (255, 255, 255), (r.x + 12, r.y + 15), "midleft")
-        who = self.name_of(owner) if owner else "Bot" if hirer else "Closed"
+        who = self.name_of(owner) if owner else "Bot" if hirer else ""
         text(s, who, 25, (255, 255, 255), (r.right - 12, r.y + 15), "midright", 130)
         pygame.draw.rect(s, GOLD if mine else CHARCOAL, r, 4)
         y = r.bottom - 48
@@ -243,15 +277,19 @@ class Multiplayer:
             pygame.draw.rect(s, (234, 226, 212), (x, 548, 120, 152), border_radius=6)
             for j, line in enumerate(wrap(name.replace("-", " "), 25, 108)[:2]):
                 text(s, line, 25, CHARCOAL, (x + 60, 564 + j * 22), "center", 112)
-            for j, line in enumerate(wrap(desc, 18, 110)[:3]):
-                text(s, line, 18, INK, (x + 60, 608 + j * 15), "center", 114)
+            if is_touch():
+                text(s, D.UPGRADE_SHORT.get(uid, "+1 spot"), 25, SLATE,
+                     (x + 60, 626), "center", 114)
+            else:
+                for j, line in enumerate(wrap(desc, 18, 112)[:3]):
+                    text(s, line, 18, INK, (x + 60, 608 + j * 15), "center", 114)
             level, cost = l["upgrades"].get(uid, 0), l["upgrade_costs"].get(uid)
             if cost is None:
                 text(s, "Full", 25, GREEN, (x + 60, 678), "center")
             else:
                 usable = uid not in D.MAX_SLOTS or l["mode"] == "shared" or any(
                     uid in D.SECTIONS[sid][1] for sid, pid in l["claims"].items() if pid == self.pid)
-                for k in range(len(costs) if len(costs) > 1 else 0):
+                for k in range(len(costs) if len(costs) > 1 and not is_touch() else 0):
                     pygame.draw.circle(s, GOLD if k < level else (200, 190, 170), (x + 52 + k * 16, 648), 5)
                 self.button((x + 10, 660, 100, 30), f"${cost}",
                             lambda u=uid: self.tell_host("buy", u=u), GREEN, 25, usable and self.funds(l) >= cost)
@@ -280,9 +318,9 @@ class Multiplayer:
                             GOLD if mode == l["mode"] else SLATE, 25)
             elif mode == l["mode"]:
                 text(s, name, 28, INK, (940, 364), "midleft")
-        y = 468 if free else 390
+        y = 478 if free else 390
         for j, line in enumerate(wrap(MODES[l["mode"]][1], 20, 310)):
-            text(s, line, 20, INK, (940, y + j * 17), "midleft")
+            text(s, line, 20, INK, (940, y + j * 20), "midleft")
         if free:
             for i, (d, c) in enumerate(DIFFICULTY.items()):
                 self.button((936 + (0, 96, 222)[i], 512, (90, 120, 96)[i], 32), d.capitalize(),
@@ -295,7 +333,7 @@ class Multiplayer:
         if not mine:
             hint = "Take a section to cook today."
         elif len(mine) == 1:
-            hint = "Take more sections to earn more, if you can keep up."
+            hint = "Add sections to earn more, if you can keep up."
         else:
             hint = f"{len(mine)} sections: more profit, but harder to keep up!"
         for j, line in enumerate(wrap(hint, 25, 310)):
@@ -323,7 +361,8 @@ class Multiplayer:
         n = len(g.workers)
         w = min(208, (D.W - 24) // max(1, n) - 4)
         for i, k in enumerate(sorted(g.workers, key=lambda k: -k["earned"]) if g.mode != "shared" else g.workers):
-            r = pygame.Rect(12 + i * (w + 4), KITCHEN_Y - 25, w, 23)
+            tall = 30 if is_touch() else 23
+            r = pygame.Rect(12 + i * (w + 4), KITCHEN_Y - 2 - tall, w, tall)
             me = k["id"] == self.pid
             pygame.draw.rect(s, CREAM if me else CHARCOAL, r, border_radius=4)
             for j, sid in enumerate(k["sections"]):
@@ -339,9 +378,7 @@ class Multiplayer:
             text(s, name, 21, col, (x, r.centery), "midleft", amount.x - x - 4)
         for name, rect in D.STATION_RECTS.items():      # stations run by other people are dimmed
             if name in g.open_stations and name not in g.my_stations:
-                veil = pygame.Surface(rect[2:], pygame.SRCALPHA)
-                veil.fill((20, 20, 24, 105))
-                s.blit(veil, rect)
+                s.fill((160, 160, 164), rect, pygame.BLEND_RGB_MULT)
 
     def draw_net_hud(self, g):
         s, cy = self.screen, D.HUD_H // 2
@@ -358,21 +395,20 @@ class Multiplayer:
                                  border_radius=6)
             text(s, f"Team {money(g.earned)} / ${g.target}", 25, (255, 255, 255), bar.center, "center")
         text(s, f"You {money(g.my_earned)}", 26, GOLD, (884, cy), "midleft", 110)
-        if self.state == "play":
-            self.button((1000, 7, 86, 29), "Recipes", lambda: self.open_recipes("play"), SLATE, 23)
-            self.button((1096, 7, 86, 29), "Sound" if not self.sound.muted else "Muted",
-                        lambda: self.sound.set_muted(not self.sound.muted), SLATE, 23)
-            self.button((1192, 7, 76, 29), "Menu", lambda: self.go("pause"), SLATE, 23)
+        self.draw_hud_buttons("Menu")
         self.draw_notice(76)
 
     def draw_net_menu(self):
         s = self.screen
         shade(s)
-        panel(s, (440, 230, 400, 260))
-        text(s, "The kitchen keeps going!", 30, CHARCOAL, (640, 272), "center")
-        self.button((500, 310, 280, 52), "Back to work", lambda: self.go("play"), GREEN)
-        self.button((500, 378, 280, 52), "Leave kitchen", self.leave_kitchen, GREY)
-        text(s, "If you leave, a bot fills in for you", 20, INK, (640, 456), "center")
+        panel(s, (440, 130, 400, 410))
+        text(s, "The kitchen keeps going!", 30, CHARCOAL, (640, 176), "center")
+        self.draw_menu_rows(214, (("Back to work", lambda: self.go("play"), GREEN),
+                                  ("Leave kitchen", self.leave_kitchen, GREY)))
+        lines = ("If you leave, the kitchen", "closes for everyone") if self.hosting else \
+            ("If you leave, a bot", "fills in for you")
+        for i, line in enumerate(lines):
+            text(s, line, 25, INK, (640, 490 + i * 24), "center")
 
     # --------------------------------------------------------------- results
     def draw_standings(self):

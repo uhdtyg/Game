@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pygame
 
 from . import data
-from .pixel import PX, enlarge, nearest, outline, pixelate, snap
+from .pixel import PX, Tiled, enlarge, nearest, outline, pixelate, snap
 
 W, H = data.W, data.H
 PM = pygame.BLEND_PREMULTIPLIED
@@ -1064,7 +1064,7 @@ def _lit(p):
     near.blit(_stencil(porch), (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
     room = art("room", _make_room).copy()
     room.fill(room_c, special_flags=pygame.BLEND_RGB_MULT)
-    _views[k] = (_conv(enlarge(pic), False), enlarge(near), room, tuple(v // 32 * 32 + 31 for v in land_c), night)
+    _views[k] = (_conv(enlarge(pic), False), Tiled(enlarge(near)), Tiled(room), tuple(v // 32 * 32 + 31 for v in land_c), night)
     return _views[k]
 
 
@@ -1095,10 +1095,10 @@ def draw_background(surf, t, day_progress):
     if d % trip < VW + 170:
         col = tuple(col[i] * land_c[i] // 255 for i in range(3))
         show(surf, _car(kind, col, 122, night > 0.4), VX - 140 + d % trip, 125)
-        surf.blit(near, (VX, VY))
+        near.draw(surf, (VX, VY))
     surf.set_clip(old)
-    surf.blit(room, (0, 0))
-    surf.blit(art("kitchen", _make_kitchen), (0, 346))
+    room.draw(surf)
+    cached("kitchen_tiles", lambda: Tiled(art("kitchen", _make_kitchen))).draw(surf, (0, 346))
 
 
 # ------------------------------------------------------------------- counter
@@ -1237,7 +1237,7 @@ def _pizza_rack(cv, x, y0, y1, r):
 
 
 def draw_counter(surf):
-    surf.blit(art("counter", _make_counter), (0, 184))
+    cached("counter_tiles", lambda: Tiled(art("counter", _make_counter))).draw(surf, (0, 184))
 
 
 # ----------------------------------------------------------------- customers
@@ -1695,6 +1695,7 @@ def _customer_sprite(look, expr, blink):
     s = _people.get(key)
     if s is None:
         s = _people[key] = _conv(enlarge(_portrait(_person(look), POSES.get(expr, "idle"), expr, blink)))
+        s.set_alpha(255, pygame.RLEACCEL)       # quick to draw where solid or empty
         while len(_people) > 48:
             _people.popitem(last=False)
     else:

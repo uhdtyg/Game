@@ -36,9 +36,24 @@ class PixelFont:
 
 
 _fonts = {}
+touch = False                           # finger instead of mouse: bigger text and buttons, no hovering
+
+
+def set_touch(on):
+    global touch
+    touch = bool(on)
+
+
+def is_touch():
+    return touch
 
 
 def font(size):
+    """The face for a size. The smallest one is unreadable on a phone, so touch skips it."""
+    return _face(22 if touch and size <= 21 else size)
+
+
+def _face(size):
     name, native = next((n, z) for top, n, z in FACES if size <= top)
     if name not in _fonts:
         _fonts[name] = PixelFont(name, native)
@@ -47,9 +62,9 @@ def font(size):
 
 def text(surf, s, size, color, pos, anchor="topleft", max_w=None):
     """Draw text; the anchor refers to the capital letters, so centring looks right."""
-    if max_w and font(size).size(s)[0] > max_w:
-        size = next((top for top, _, _ in reversed(FACES) if top < size and font(top).size(s)[0] <= max_w), 1)
     f = font(size)
+    if max_w and f.size(s)[0] > max_w:
+        f = _face(next((top for top, _, _ in reversed(FACES) if top < size and _face(top).size(s)[0] <= max_w), 1))
     r = pygame.Rect((0, 0), f.size(s))
     setattr(r, anchor, pos)
     if "top" in anchor:
@@ -82,9 +97,10 @@ def panel(surf, rect, color=CREAM, border=CHARCOAL, radius=6, width=4):
 
 
 def shade(surf, alpha=150):
-    s = pygame.Surface((D.W, D.H), pygame.SRCALPHA)
-    s.fill((14, 14, 18, alpha))
-    surf.blit(s, (0, 0))
+    """Darken the whole picture (filling is much quicker than blending a sheet over it)."""
+    keep, add = 255 - alpha, alpha * 15 // 255
+    surf.fill((keep, keep, keep), special_flags=pygame.BLEND_RGB_MULT)
+    surf.fill((add, add, add + 2), special_flags=pygame.BLEND_RGB_ADD)
 
 
 def money(n):

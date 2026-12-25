@@ -4,7 +4,7 @@ import os
 import struct
 import unittest
 
-from georges import hostlib
+from georges import hostlib, room
 
 
 class FakeSock:
@@ -25,7 +25,7 @@ class FakeSock:
 
 class RoomTest(unittest.TestCase):
     def setUp(self):
-        self.room = hostlib.Room()
+        self.room = room.Room()
 
     def join(self, name="Ann", token=None, local=False):
         s = FakeSock()
@@ -123,7 +123,7 @@ class ServerTest(unittest.TestCase):
     def request(self, text, frames=()):
         """Real sockets on this machine; returns everything the server answered."""
         async def go():
-            srv = hostlib.Server(hostlib.Room(), b"<head></head>page")
+            srv = hostlib.Server(room.Room(), b"<head></head>page")
             server = await asyncio.start_server(srv.client, "127.0.0.1", 0)
             port = server.sockets[0].getsockname()[1]
             r, w = await asyncio.open_connection("127.0.0.1", port)

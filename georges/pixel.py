@@ -127,3 +127,42 @@ def snap_frame(screen, _buf={}):
         lo = _buf[size] = pygame.Surface(size, 0, screen)
     pygame.transform.scale(screen, size, lo)
     pygame.transform.scale(lo, screen.get_size(), screen)
+
+
+class Tiled:
+    """A big picture with see-through areas, cut up so that only partly transparent tiles are blended.
+
+    Blending is slow in a browser; copying solid tiles and skipping empty ones is not.
+    """
+
+    def __init__(self, surf, tile=16):
+        w, h = surf.get_size()
+        self.solid = surf.convert()             # colours where solid; the rest is never drawn from it
+        self.mixed = surf
+        some, full = pygame.mask.from_surface(surf, 0), pygame.mask.from_surface(surf, 254)
+        probe = pygame.mask.Mask((tile, tile), True)
+        self.parts = {"solid": [], "mixed": []}
+        for y in range(0, h, tile):
+            runs = []                           # neighbours of one kind in a row are drawn together
+            for x in range(0, w, tile):
+                area = min(tile, w - x) * min(tile, h - y)
+                kind = "solid" if full.overlap_area(probe, (x, y)) == area else \
+                    "mixed" if some.overlap_area(probe, (x, y)) else None
+                if runs and runs[-1][0] == kind:
+                    runs[-1][2] += tile
+                else:
+                    runs.append([kind, x, tile])
+            for kind, x, n in runs:
+                if kind:
+                    self.add(kind, pygame.Rect(x, y, min(n, w - x), min(tile, h - y)))
+
+    def add(self, kind, r):
+        for old in self.parts[kind]:            # grow downwards where the row above matches
+            if old.x == r.x and old.w == r.w and old.bottom == r.y:
+                old.h += r.h
+                return
+        self.parts[kind].append(r)
+
+    def draw(self, dst, pos=(0, 0)):
+        for src, rects in ((self.solid, self.parts["solid"]), (self.mixed, self.parts["mixed"])):
+            dst.blits([(src, (pos[0] + r.x, pos[1] + r.y), r) for r in rects], False)

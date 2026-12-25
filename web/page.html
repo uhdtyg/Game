@@ -2,12 +2,21 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="George's">
+<meta name="theme-color" content="#1c1d21">
 <title>George's Restaurant - Apollo Bay</title>
 <style>
   html, body { margin: 0; height: 100%; background: #1c1d21; overflow: hidden; }
   body { display: flex; align-items: center; justify-content: center; font-family: system-ui, sans-serif; color: #faf9f6; }
-  #canvas { width: min(100vw, 177.778vh) !important; height: min(56.25vw, 100vh) !important; display: block; outline: none; }
+  #canvas { width: min(100vw, 177.778vh) !important; height: min(56.25vw, 100vh) !important;
+            width: min(100vw, 177.778dvh) !important; height: min(56.25vw, 100dvh) !important; display: block; outline: none;
+            touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  #turn { display: none; position: fixed; inset: 0; background: #2c2e34; align-items: center; justify-content: center;
+          text-align: center; padding: 30px; font-size: 24px; z-index: 5; }
+  @media (orientation: portrait) and (pointer: coarse) and (max-width: 700px) { #turn { display: flex; } }
   #load { position: fixed; inset: 0; background: #2c2e34; display: flex; flex-direction: column;
           align-items: center; justify-content: center; gap: 18px; text-align: center; padding: 20px; }
   #load h1 { margin: 0; font-size: 44px; letter-spacing: .22em; }
@@ -19,6 +28,7 @@
 <body>
 <canvas id="canvas" width="1280" height="720" tabindex="0"></canvas>
 <div id="load"><h1>GEORGE'S</h1><div id="bar"><div id="fill"></div></div><div id="msg" role="status">Warming up the kitchen...</div></div>
+<div id="turn">Turn your phone sideways to run the kitchen</div>
 <script>
 const FILES = /*FILES*/{};
 const msg = document.getElementById("msg"), fill = document.getElementById("fill");
@@ -38,25 +48,147 @@ window.saveStore = {                        // storage can be blocked by browser
   set(k, v) { try { localStorage.setItem(k, v); } catch {} },
 };
 
-window.hostLink = {                         // multiplayer: talks to the host that served this page
+// Messages waiting for the game. Only the newest picture of a running day matters.
+function enqueue(inbox, m) {
+  const last = inbox[inbox.length - 1];
+  if (m.t === "play" && !m.room && last && last.t === "play") {
+    last.snap = m.snap;
+    last.events = last.events.concat(m.events).slice(-30);
+  } else inbox.push(m);
+}
+
+window.hostLink = {                         // same Wi-Fi: talks to the host program that served this page
   ws: null, inbox: [],
   connect() {
     this.close();
     const ws = this.ws = new WebSocket("ws://" + location.host + "/ws");
-    const put = m => { if (ws === this.ws) this.inbox.push(m); };
+    const put = m => { if (ws === this.ws) enqueue(this.inbox, m); };
     ws.onopen = () => put({ t: "open" });
     ws.onclose = () => put({ t: "closed" });
-    ws.onmessage = e => {
-      const m = JSON.parse(e.data), last = this.inbox[this.inbox.length - 1];
-      if (m.t === "play" && !m.room && last && last.t === "play") {      // only the newest picture matters
-        last.snap = m.snap;
-        last.events = last.events.concat(m.events).slice(-30);
-      } else put(m);
-    };
+    ws.onmessage = e => put(JSON.parse(e.data));
   },
   close() { const ws = this.ws; this.ws = null; this.inbox = []; if (ws) ws.close(); },
   send(text) { if (this.ws && this.ws.readyState === 1) this.ws.send(text); },
   poll() { const all = JSON.stringify(this.inbox); this.inbox = []; return all; },
+};
+
+// Online rooms. Browsers talk to each other directly (WebRTC); the free PeerJS service only introduces them.
+const ROOM_PREFIX = "georges-apollo-bay-fan-game-", LETTERS = "BCDFGHJKLMNPQRSTVWXZ";
+const newPeer = id => id ? new Peer(id, window.GEORGES_PEER) : new Peer(window.GEORGES_PEER);
+
+window.peerLink = {                         // joining somebody else's room
+  code: "", peer: null, conn: null, timer: 0, inbox: [],
+  connect() {
+    if (this.peer) return;                  // still trying
+    const peer = this.peer = newPeer();
+    const fail = why => {
+      if (peer !== this.peer) return;
+      this.drop();
+      enqueue(this.inbox, { t: "closed", why });
+    };
+    this.timer = setTimeout(() => fail("Could not connect. The network may block it"), 20000);
+    peer.on("error", e => fail(e.type === "peer-unavailable" ? "No kitchen has that code right now"
+                                                            : "Could not connect. Check your internet"));
+    peer.on("open", () => {
+      const conn = this.conn = peer.connect(ROOM_PREFIX + this.code, { reliable: true, serialization: "raw" });
+      conn.on("open", () => { clearTimeout(this.timer); enqueue(this.inbox, { t: "open" }); });
+      conn.on("data", d => { if (peer === this.peer) enqueue(this.inbox, JSON.parse(d)); });
+      conn.on("close", () => fail("The kitchen has closed"));
+    });
+  },
+  drop() { clearTimeout(this.timer); const p = this.peer; this.peer = this.conn = null; if (p) p.destroy(); },
+  close() { this.drop(); this.inbox = []; },
+  send(text) { if (this.conn && this.conn.open) this.conn.send(text); },
+  poll() { const all = JSON.stringify(this.inbox); this.inbox = []; return all; },
+};
+
+window.peerHost = {                         // hosting a room in this browser
+  code: "", state: "", peer: null, conns: new Map(), nextId: 1, inbox: [], worker: null,
+  open() {
+    this.close();
+    this.state = "opening";
+    this.code = Array.from(crypto.getRandomValues(new Uint32Array(5)), n => LETTERS[n % LETTERS.length]).join("");
+    const peer = this.peer = newPeer(ROOM_PREFIX + this.code);
+    peer.on("open", () => {
+      if (peer !== this.peer || this.state === "open") return;
+      this.state = "open";
+      // A worker's clock keeps running when this tab is in the background, so nobody's kitchen freezes.
+      this.worker = new Worker(URL.createObjectURL(new Blob(["setInterval(() => postMessage(0), 33)"])));
+      let last = performance.now();
+      this.worker.onmessage = () => {
+        const now = performance.now(), dt = (now - last) / 1000;
+        last = now;
+        try { window.gameReady.host_tick(dt); } catch (e) { this.close(); fail(e); }
+      };
+    });
+    peer.on("error", e => {
+      if (peer !== this.peer || this.state !== "opening") return;
+      if (e.type === "unavailable-id") this.open(); else { this.close(); this.state = "failed"; }
+    });
+    peer.on("disconnected", () => setTimeout(() => {      // lost the introduction service: players stay connected
+      if (peer === this.peer && !peer.destroyed && peer.disconnected) peer.reconnect();
+    }, 3000));
+    peer.on("connection", conn => {
+      if (peer !== this.peer || this.conns.size >= 12) { conn.close(); return; }
+      const id = this.nextId++;
+      this.conns.set(id, conn);
+      conn.on("data", d => { if (typeof d === "string" && d.length <= 4096) this.inbox.push([id, d]); });
+      conn.on("close", () => { if (this.conns.delete(id)) this.inbox.push([id, null]); });
+    });
+  },
+  send(id, text) { const c = this.conns.get(id); if (c && c.open) c.send(text); },
+  busy(id) { const c = this.conns.get(id); return !!(c && c.dataChannel && c.dataChannel.bufferedAmount > 200000); },
+  drop(id) { const c = this.conns.get(id); if (c) setTimeout(() => c.close(), 300); },
+  poll() { const all = JSON.stringify(this.inbox); this.inbox = []; return all; },
+  close() {
+    const p = this.peer;
+    if (this.worker) this.worker.terminate();
+    this.peer = this.worker = null; this.state = ""; this.inbox = []; this.conns = new Map();
+    if (p) setTimeout(() => p.destroy(), 300);              // let the goodbye message out first
+  },
+};
+window.addEventListener("beforeunload", e => { if (peerHost.conns.size) e.preventDefault(); });
+window.addEventListener("pagehide", e => {
+  if (!e.persisted) for (const p of [peerHost.peer, peerLink.peer]) if (p) p.destroy();
+});
+
+window.invite = {
+  notes: [],
+  code() { return decodeURIComponent(location.hash.slice(1)); },
+  poll() { return this.notes.shift() || ""; },
+  async share(code) {
+    const web = location.protocol !== "file:";
+    const what = web ? location.href.split("#")[0] + "#" + code : code;
+    try {
+      if (web && navigator.share && matchMedia("(pointer: coarse)").matches) {
+        await navigator.share({ title: "George's kitchen", url: what });
+        return;
+      }
+      await navigator.clipboard.writeText(what);
+      this.notes.push(web ? "Link copied. Send it to your friends" : "Room code copied");
+    } catch (e) {
+      if (e.name !== "AbortError") prompt("Copy this and send it to your friends", what);
+    }
+  },
+};
+
+window.touchFirst = matchMedia("(pointer: coarse)").matches;
+if (touchFirst) {                           // phones: fill the screen where the browser allows it
+  let tries = 4;
+  window.addEventListener("pointerup", () => {
+    const root = document.documentElement;
+    if (tries-- > 0 && !document.fullscreenElement && root.requestFullscreen)
+      root.requestFullscreen().then(() => screen.orientation.lock("landscape")).catch(() => {});
+  });
+}
+window.awake = {                            // keep the screen on while playing together
+  lock: null,
+  async set(on) {
+    try {
+      if (!on && this.lock) { this.lock.release(); this.lock = null; }
+      if (on && (!this.lock || this.lock.released) && navigator.wakeLock) this.lock = await navigator.wakeLock.request("screen");
+    } catch {}
+  },
 };
 
 window.webaudio = {
@@ -116,6 +248,7 @@ function runScript(bytes) {
   progress(.15);
   runScript(await unpack("pyodide.asm.js"));
   runScript(await unpack("pyodide.js"));
+  runScript(await unpack("peerjs.min.js"));
   await pause();
   const py = await loadPyodide({ indexURL: BASE });
   progress(.4, "Firing up the grill...");
@@ -130,6 +263,7 @@ function runScript(bytes) {
   const main = py.pyimport("web_main");
   for (let p = 0; p < 1;) { p = main.warm_some(); progress(.5 + p / 2); await pause(); }
   const frame = main.frame;
+  window.gameReady = main;
   frame(0);
   document.getElementById("load").remove();
   const canvas = document.getElementById("canvas");
@@ -143,7 +277,6 @@ function runScript(bytes) {
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
-  window.gameReady = main;
 })().catch(fail);
 
 function fail(e) {

@@ -8,7 +8,7 @@ from . import art_food, art_scene, data as D, pixel, sim
 from .multi import Multiplayer
 from .sound import Sound
 from .ui import (CHARCOAL, CREAM, GOLD, GREEN, GREY, INK, KITCHEN_Y, RED, SLATE,
-                 font, hit, money, panel, shade, text, wrap)
+                 font, hit, is_touch, money, panel, set_touch, shade, text, wrap)
 
 SAVE_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "save.json")
 
@@ -37,9 +37,11 @@ class App(Multiplayer):
         self.buttons = []           # (rect, callback), rebuilt every frame
         self.popups = []            # [text, x, y, good, age]
         self.confirm_new = False
+        self.bubbles = {}           # finished order bubbles by content
         self.layers_for = None      # game the cached play_layers pictures belong to
         self.running = True
         self.recipe_page = 0
+        self.focus = None           # customer last tapped; on touch screens their ingredients are outlined
         self.init_multiplayer()
         self.warm = self.warm_list()
         self.set_icon()
@@ -78,7 +80,7 @@ class App(Multiplayer):
     def step(self, dt):
         for ev in pygame.event.get():
             self.handle(ev)
-        self.mouse = pygame.mouse.get_pos()
+        self.mouse = (-99, -99) if is_touch() else pygame.mouse.get_pos()   # a finger does not hover
         self.update(min(dt, 0.1))
         self.draw()
         pygame.display.flip()
@@ -90,6 +92,9 @@ class App(Multiplayer):
             self.state = "pause"
         elif ev.type == pygame.MOUSEBUTTONDOWN:
             self.mouse = ev.pos
+            if getattr(ev, "touch", False) != is_touch():
+                set_touch(not is_touch())
+                self.layers_for = None
             if ev.button == 1:
                 self.click(ev.pos)
             elif ev.button == 3 and self.state == "play":
@@ -124,12 +129,13 @@ class App(Multiplayer):
             self.state = self.back_to
 
     def click(self, pos):
-        for rect, fn in reversed(self.buttons):
-            if hit(rect, pos):
-                self.sound.play("click")
-                fn()
-                self.buttons = []
-                return
+        for grow in (0, 14) if is_touch() else (0,):        # fingers may land just beside a button
+            for rect, fn in reversed(self.buttons):
+                if hit(rect.inflate(grow, grow), pos):
+                    self.sound.play("click")
+                    fn()
+                    self.buttons = []
+                    return
         if self.state == "play":
             self.play_click(pos)
 
@@ -138,6 +144,7 @@ class App(Multiplayer):
         for i in range(4):
             c = g.customers[i]
             if c and (hit(D.customer_rect(i), pos) or hit(self.bubble(i, c), pos)):
+                self.focus = c.id
                 return g.click_customer(i)
         for name, slots in g.stations.items():
             for i in range(len(slots)):
@@ -146,7 +153,7 @@ class App(Multiplayer):
         for i, r in enumerate(D.BOARD_RECTS):
             if hit(r, pos):
                 return g.click_board(i)
-        for ing, r in D.BIN_RECTS.items():
+        for ing, r in self.bin_rects(g).items():
             if hit(r, pos):
                 return g.click_bin(ing)
         if hit(D.TRASH_RECT, pos):
@@ -233,7 +240,7 @@ class App(Multiplayer):
         dark = tuple(int(v * 0.68) for v in c)
         pygame.draw.rect(self.screen, dark, r.move(0, 4), border_radius=6)
         pygame.draw.rect(self.screen, c, r, border_radius=6)
-        text(self.screen, label, size, (255, 255, 255), r.center, "center", r.w - 16)
+        text(self.screen, label, size, (255, 255, 255), r.center, "center", r.w - 8)
         if enabled:
             self.buttons.append((r, fn))
 
@@ -269,7 +276,7 @@ class App(Multiplayer):
             text(s, head, 27, CHARCOAL, (640, y + 22), "center", 370)
         for i, (label, fn, c) in enumerate(rows):
             self.button((480, y + top + i * 56, 320, 44), label, fn, c)
-        text(s, "Unofficial fan game. M mutes" + ("." if WEB else ", F11 full screen."), 18, (255, 255, 255), (640, 700), "center")
+        text(s, "Unofficial fan game." + ("" if is_touch() else " M mutes." if WEB else " M mutes, F11 full screen."), 18, (255, 255, 255), (640, 700), "center")
 
     def draw_help(self):
         s = self.screen
@@ -287,11 +294,11 @@ class App(Multiplayer):
         for i, (dish, line) in enumerate(steps):
             y = 168 + i * 78
             art_food.draw_dish(s, dish, False, 262, y, 68)
-            lines = wrap(line, 25, 720)
+            lines = wrap(line.replace("Click", "Tap").replace("click", "tap") if is_touch() else line, 25, 720)
             for j, l in enumerate(lines):
                 text(s, l, 25, INK, (322, y + (j - len(lines) / 2) * 26 + 13), "midleft")
-        text(s, "Right click or Space: put down    X: bin it    1-4: trays    R: recipes    Esc: pause",
-             20, SLATE, (640, 560), "center")
+        text(s, "Tap an order to see which ingredients it needs." if is_touch() else
+             "Right click or Space: put down    X: bin it    1-4: trays    R: recipes    Esc: pause", 20, SLATE, (640, 560), "center")
         self.button((490, 592, 300, 52), "Got it", lambda: self.go("intro"), GREEN)
 
     def draw_intro(self):
@@ -305,9 +312,9 @@ class App(Multiplayer):
         new = [r for r, v in D.RECIPES.items() if v[3] == day]
         text(s, "New on the menu" if new else "Today's menu favourites", 32, SLATE, (640, 206), "center")
         show = new or D.unlocked_recipes(day)[-3:]
-        step = 720 // len(show)
+        step = 780 // len(show)
         for i, r in enumerate(show):
-            cx = 280 + step * i + step // 2
+            cx = 250 + step * i + step // 2
             art_food.draw_dish(s, r, False, cx, 306, 150)
             text(s, D.RECIPES[r][0], 28, INK, (cx, 402), "center", step - 12)
             text(s, f"${D.RECIPES[r][1]}", 26, GREEN, (cx, 428), "center")
@@ -349,11 +356,11 @@ class App(Multiplayer):
                 cx = x + 150 + j * 104
                 art_food.draw_ingredient(s, c, "cooked" if D.INGREDIENTS[c][1] else "raw", cx, y + 54, 38)
                 station = D.INGREDIENTS[c][1]
-                text(s, D.INGREDIENTS[c][0], 18, INK, (cx, y + 80), "center", 98)
-                if station:
+                text(s, D.INGREDIENTS[c][0], 18, INK, (cx, y + (86 if is_touch() else 80)), "center", 98)
+                if station and not is_touch():
                     text(s, station, 17, RED, (cx, y + 94), "center")
             if pizza:
-                text(s, "then bake", 18, RED, (x + 596, y + 88), "midright")
+                text(s, "then bake", 18, RED, (x + 520, y + 24) if is_touch() else (x + 596, y + 88), "midright")
         for i in (0, 1):
             names = ", ".join(D.SECTIONS[x][0] for x in list(D.SECTIONS)[i * 3:][:3])
             self.button((24 + i * 772, 654, 460, 44), names, lambda i=i: setattr(self, "recipe_page", i),
@@ -371,7 +378,8 @@ class App(Multiplayer):
             x, y = 226 + (i % 2) * 420, 168 + (i // 2) * 102
             pygame.draw.rect(s, (234, 226, 212), (x, y, 408, 94), border_radius=6)
             text(s, name, 30, CHARCOAL, (x + 16, y + 10))
-            text(s, desc, 20, INK, (x + 16, y + 38))
+            text(s, {"speed": "Cooks 15% faster", "patience": "Waits 15% longer"}.get(uid, "+1 cooking spot")
+                 if is_touch() else desc, 20, INK, (x + 16, y + 38))
             level = p["upgrades"].get(uid, 0)
             for k in range(len(costs)):
                 pygame.draw.circle(s, GOLD if k < level else (200, 190, 170), (x + 26 + k * 24, y + 72), 8)
@@ -403,7 +411,7 @@ class App(Multiplayer):
         for i, c in enumerate(g.customers):
             if c and c.state == "waiting":
                 over = hit(self.bubble(i, c), m) or hit(D.customer_rect(i), m)
-                if over:
+                if over or is_touch() and self.focus == c.id:
                     wanted |= {x for o in c.order if not o.done and self.is_mine(o) for x in o.components}
                 self.draw_bubble(i, c, over and (g.hand is not None or g.hand_board is not None))
 
@@ -434,19 +442,25 @@ class App(Multiplayer):
             match = g.board_match(i)
             if r.collidepoint(m) or g.hand is not None:
                 art_scene.draw_board(s, i, True)
-            if g.hand_board != i:
+            if g.hand_board != i or is_touch():
                 art_food.draw_board_items(s, b.items, r)
             if match:
                 pygame.draw.rect(s, GREEN, r, 4, border_radius=6)
+                tag_h = 28 if is_touch() else 17
                 label = D.RECIPES[match[0]][0] + (" (GF)" if match[1] else "")
-                tag = pygame.Rect(r.x + 6, r.bottom - 20, font(19).size(label)[0] + 12, 17)
+                tag = pygame.Rect(r.x + 6, r.bottom - 3 - tag_h, font(19).size(label)[0] + 12, tag_h)
                 pygame.draw.rect(s, GREEN, tag, border_radius=6)
                 text(s, label, 19, (255, 255, 255), tag.center, "center")
+            if g.hand_board == i and is_touch():
+                pygame.draw.rect(s, GOLD, r, 6, border_radius=6)
 
-        for ing, r in D.BIN_RECTS.items():
+        held = g.hand.kind if is_touch() and g.hand and g.hand.state == "raw" else None
+        for ing, r in self.bin_rects(g).items():
             if ing in g.unlocked:
-                if hit(r, m):
-                    self.draw_ingredient_bin(s, ing, True)
+                if hit(r, m) or ing == held:
+                    self.draw_ingredient_bin(s, ing, r, True)
+                if ing == held:
+                    pygame.draw.rect(s, GOLD, r, 5, border_radius=4)
                 if ing in wanted:
                     pygame.draw.rect(s, GREEN, r, 3, border_radius=4)
 
@@ -455,13 +469,15 @@ class App(Multiplayer):
         self.draw_hud(g)
         for txt, x, y, good, age in self.popups:
             w = font(25).size(txt)[0] + 20
+            if is_touch() and y > 600:
+                x, y = D.W // 2, 596
             cx = max(w // 2 + 6, min(D.W - w // 2 - 6, x))
             r = pygame.Rect(0, 0, w, 28)
             r.center = (cx, max(66, y - age * 24))
             pygame.draw.rect(s, GREEN if good else RED, r, border_radius=4)
             text(s, txt, 25, (255, 255, 255), r.center, "center")
 
-        if active:
+        if active and not is_touch():
             if g.hand:
                 art_food.draw_item(s, g.hand, m[0] + 14, m[1] + 14, 58)
             elif g.hand_board is not None:
@@ -471,11 +487,34 @@ class App(Multiplayer):
                 else:
                     art_food.draw_board_items(s, g.boards[g.hand_board].items, (m[0] - 90, m[1] - 30, 200, 70))
 
-    def draw_ingredient_bin(self, s, ing, hover):
-        x, y, w, h = D.BIN_RECTS[ing]
-        art_scene.draw_bin(s, (x, y, w, h), hover, False)
-        art_food.draw_ingredient(s, ing, "raw", x + w // 2, y + 20, 34)
-        text(s, D.INGREDIENTS[ing][0], 18, INK, (x + w // 2, y + h - 11), "center", w - 4)
+    @staticmethod
+    def bin_rects(g):
+        """Where the ingredients are. On touch screens only the usable ones are shown, as big as fits."""
+        if not is_touch():
+            return D.BIN_RECTS
+        names = [i for i in D.ING_ORDER if i in g.unlocked]
+        rows = 1 if len(names) <= 10 else 2
+        cols = -(-len(names) // rows)
+        w, h = min(170, 1256 // cols), 112 // rows
+        left = (D.W - cols * w) // 2
+        return {ing: (left + i % cols * w, 602 + i // cols * (h + 2), w - 4, h) for i, ing in enumerate(names)}
+
+    def draw_ingredient_bin(self, s, ing, rect, hover):
+        x, y, w, h = rect
+        art_scene.draw_bin(s, rect, hover, False)
+        name = D.INGREDIENTS[ing][0]
+        if is_touch() and h < 100:
+            wide = w - 62
+            lines = wrap(name, 18, wide)
+            if all(font(18).size(l)[0] <= wide for l in lines) and len(lines) < 3:
+                art_food.draw_ingredient(s, ing, "raw", x + 28, y + h // 2, 46)
+                for j, l in enumerate(lines):
+                    text(s, l, 18, INK, (x + 54, y + h // 2 + (j - (len(lines) - 1) / 2) * 22), "midleft")
+            else:
+                art_food.draw_ingredient(s, ing, "raw", x + w // 2, y + h // 2, 48)
+            return
+        art_food.draw_ingredient(s, ing, "raw", x + w // 2, y + (42 if is_touch() else 20), 70 if is_touch() else 34)
+        text(s, name, 18, INK, (x + w // 2, y + h - (18 if is_touch() else 11)), "center", w - 4)
 
     def play_layers(self, g, day_progress):
         """(room, kitchen) pictures. The kitchen never changes within a day; the view
@@ -493,9 +532,9 @@ class App(Multiplayer):
             art_scene.draw_trash(full, False)
             for i in range(len(g.boards)):
                 art_scene.draw_board(full, i, False)
-            for ing, r in D.BIN_RECTS.items():
+            for ing, r in self.bin_rects(g).items():
                 if ing in g.unlocked:
-                    self.draw_ingredient_bin(full, ing, False)
+                    self.draw_ingredient_bin(full, ing, r, False)
                 else:
                     art_scene.draw_bin(full, r, False, True)
             self.kitchen = full.subsurface((0, KITCHEN_Y, D.W, D.H - KITCHEN_Y)).copy()
@@ -533,30 +572,50 @@ class App(Multiplayer):
     @staticmethod
     def bubble(i, c):
         x, y, w, _ = D.bubble_rect(i)
+        if is_touch():
+            return x - 26, y - 6, 200, 18 + 64 * len(c.order)
         return x, y, w, 23 + 53 * len(c.order)
 
     def draw_bubble(self, i, c, over):
-        s = self.screen
+        """The order; its picture is kept, as only the patience bar changes between frames."""
         x, y, w, h = self.bubble(i, c)
+        key = (over, is_touch(), *((o.recipe, o.gf, o.done, self.is_mine(o)) for o in c.order))
+        img = self.bubbles.get(key)
+        if img is None:
+            if len(self.bubbles) > 60:
+                self.bubbles.clear()
+            img = pygame.Surface((w + 28, h + 20), pygame.SRCALPHA)
+            screen, self.screen = self.screen, img
+            self.paint_bubble(c, over, (14, 2, w, h))
+            self.screen = screen
+            img.set_alpha(255, pygame.RLEACCEL)     # quick to draw where solid or empty
+            self.bubbles[key] = img
+        self.screen.blit(img, (x - 14, y - 2))
+        bar = pygame.Rect(x + 8, y + h - 12, w - 16, 7)
+        pygame.draw.rect(self.screen, (214, 206, 190), bar, border_radius=3)
+        col = GREEN if c.mood > 0.5 else GOLD if c.mood > 0.25 else RED
+        pygame.draw.rect(self.screen, col, (bar.x, bar.y, max(3, int(bar.w * c.mood)), 7), border_radius=3)
+
+    def paint_bubble(self, c, over, rect):
+        s = self.screen
+        x, y, w, h = rect
         pygame.draw.polygon(s, CREAM, [(x + 4, y + h - 32), (x + 4, y + h - 12), (x - 12, y + h - 8)])
         panel(s, (x, y, w, h), CREAM, GREEN if over else CHARCOAL, 6, 4 if over else 2)
+        big = is_touch()
         for j, o in enumerate(c.order):
-            oy = y + 4 + j * 53
-            art_food.draw_dish(s, o.recipe, o.gf, x + 25, oy + 34, 36)
+            oy = y + 4 + j * (64 if big else 53)
+            art_food.draw_dish(s, o.recipe, o.gf, x + (28 if big else 25), oy + (42 if big else 34), 42 if big else 36)
             name = D.RECIPES[o.recipe][0] + (" GF" if o.gf else "")
             text(s, name, 19, GREEN if o.done else INK, (x + 8, oy), max_w=w - 16)
             if o.done:
-                text(s, "Served!", 22, GREEN, (x + 48, oy + 24))
+                text(s, "Served!", 22, GREEN, (x + 56 if big else x + 48, oy + (32 if big else 24)))
             else:
                 for k, comp in enumerate(o.components):
                     state = "cooked" if D.INGREDIENTS[comp][1] else "raw"
-                    art_food.draw_ingredient(s, comp, state, x + 62 + k * 26, oy + 34, 25)
+                    art_food.draw_ingredient(s, comp, state, x + (68 + k * 35 if big else 62 + k * 26), oy + (42 if big else 34),
+                                             34 if big else 25)
             if self.net and not o.done:
-                self.mark_dish(o, (x + 2, oy, w - 4, 52))
-        bar = pygame.Rect(x + 8, y + h - 12, w - 16, 7)
-        pygame.draw.rect(s, (214, 206, 190), bar, border_radius=3)
-        col = GREEN if c.mood > 0.5 else GOLD if c.mood > 0.25 else RED
-        pygame.draw.rect(s, col, (bar.x, bar.y, max(3, int(bar.w * c.mood)), 7), border_radius=3)
+                self.mark_dish(o, (x + 2, oy, w - 4, 62 if big else 52))
 
     def draw_hud(self, g):
         s = self.screen
@@ -578,23 +637,44 @@ class App(Multiplayer):
             pygame.draw.rect(s, GREEN if g.goal_met else SLATE, (bar.x, bar.y, int(bar.w * frac), bar.h), border_radius=6)
         text(s, f"Earned {money(g.earned)} / ${g.target}", 25, (255, 255, 255), bar.center, "center")
         text(s, f"Bank {money(g.money)}", 26, GOLD, (884, cy), "midleft", 110)
-        if self.state == "play":
+        self.draw_hud_buttons("Pause")
+
+    def draw_hud_buttons(self, menu):
+        if self.state != "play":
+            return
+        g = self.game
+        if not is_touch():
             self.button((1000, 7, 86, 29), "Recipes", lambda: self.open_recipes("play"), SLATE, 23)
-            self.button((1096, 7, 86, 29), "Sound" if not self.sound.muted else "Muted",
-                        lambda: self.sound.set_muted(not self.sound.muted), SLATE, 23)
-            self.button((1192, 7, 76, 29), "Pause", lambda: self.go("pause"), SLATE, 23)
+            self.button((1096, 7, 86, 29), "Sound" if not self.sound.muted else "Muted", self.toggle_sound, SLATE, 23)
+            self.button((1192, 7, 76, 29), menu, lambda: self.go("pause"), SLATE, 23)
+            return
+        self.button((1182, 3, 92, 37), "Menu", lambda: self.go("pause"), SLATE, 27)
+        if g.hand or g.hand_board is not None:
+            if g.hand:
+                art_food.draw_item(self.screen, g.hand, 1018, 23, 42)
+            self.button((1040, 3, 134, 37), "Put down", g.cancel, GOLD, 27)
+
+    def toggle_sound(self):
+        self.sound.set_muted(not self.sound.muted)
 
     def draw_pause(self):
         self.draw_play()
         if self.net:
             return self.draw_net_menu()
         shade(self.screen)
-        panel(self.screen, (460, 190, 360, 350))
-        text(self.screen, "Paused", 50, CHARCOAL, (640, 238), "center")
-        self.button((500, 280, 280, 52), "Resume", lambda: self.go("play"), GREEN)
-        self.button((500, 348, 280, 52), "Restart day", self.start_day)
-        self.button((500, 416, 280, 52), "Quit to title", lambda: self.go("title"), GREY)
-        text(self.screen, "Today's takings are only saved at closing", 20, INK, (640, 504), "center")
+        panel(self.screen, (440, 130, 400, 470))
+        text(self.screen, "Paused", 50, CHARCOAL, (640, 176), "center")
+        self.draw_menu_rows(214, (("Resume", lambda: self.go("play"), GREEN),
+                                  ("Restart day", self.start_day, SLATE),
+                                  ("Quit to title", lambda: self.go("title"), GREY)))
+        for i, line in enumerate(("Today's takings are only", "saved at closing")):
+            text(self.screen, line, 25, INK, (640, 550 + i * 24), "center")
+
+    def draw_menu_rows(self, y, rows):
+        extra = (("Recipes", lambda: self.open_recipes("pause"), SLATE),
+                 ("Turn sound on" if self.sound.muted else "Turn sound off", self.toggle_sound, SLATE))
+        for i, (label, fn, colour) in enumerate(rows[:1] + extra + rows[1:]):
+            self.button((490, y + i * 64, 300, 50), label, fn, colour)
 
     def draw_results(self):
         s, g = self.screen, self.game
@@ -621,7 +701,7 @@ class App(Multiplayer):
             self.button((420, 510, 210, 54), "Upgrades", lambda: self.go("shop"), GOLD)
             self.button((650, 510, 210, 54), "Next day", lambda: self.go("intro"), GREEN)
         else:
-            text(s, "You keep the takings. Buy an upgrade and try the day again.", 23, INK, (640, 492), "center")
+            text(s, "You keep the takings. Have another go!", 23, INK, (640, 492), "center")
             self.button((420, 516, 210, 54), "Upgrades", lambda: self.go("shop"), GOLD)
             self.button((650, 516, 210, 54), "Try again", self.start_day, GREEN)
         self.button((535, 588, 210, 42), "Title screen", lambda: self.go("title"), GREY, 25)

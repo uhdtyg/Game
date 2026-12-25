@@ -190,6 +190,8 @@ UPGRADES = {
     "speed":    ("Hotter burners", "Food cooks 15% faster",      [150, 250]),
     "patience": ("Ocean-view seats", "Customers wait 15% longer", [140, 240]),
 }
+# The same in a word or two, for small screens.
+UPGRADE_SHORT = {"speed": "Faster", "patience": "Patient"}     # the rest add a cooking spot
 BASE_SLOTS = {"fryer": 2, "grill": 3, "oven": 2, "pot": 1, "coffee": 2}
 MAX_SLOTS = {"fryer": 3, "grill": 5, "oven": 3, "pot": 2, "coffee": 3}
 

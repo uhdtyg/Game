@@ -13,7 +13,7 @@ python main.py
 
 **Together, 1-6 players on one Wi-Fi:** one person downloads `georges_multiplayer.pyz` and runs
 `python3 georges_multiplayer.pyz` (Python 3.9 or newer, nothing to install). It opens the game and prints the address
-the others type into their browsers. Pick one section or several, hire bots for the rest, or leave them closed.
+the others type into their browsers. On a Mac it also makes a "Play Georges" icon to double-click next time. Pick one section or several, hire bots for the rest, or leave them closed.
 Money can be a team goal with own profits, one shared bank, or versus. If someone drops out, a bot covers until they return.
 Anyone on the same network can join while it runs, so host at home rather than on public Wi-Fi.
 

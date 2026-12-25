@@ -1,8 +1,9 @@
 """All food art, drawn in code. See CONTRACT.md for the public functions.
 
-Every picture is drawn once at about 4x size on a transparent canvas, in units
-where the box is 100x100 centred on (0, 0), then scaled down smoothly and kept
-in a bounded cache. Light comes from the top left.
+Every picture is painted once at high resolution on a transparent canvas, in
+units where the box is 100x100 centred on (0, 0), then turned into pixel art on
+the grid of pixel.py, outlined and kept in a bounded cache. Detail finer than an
+art pixel is left out while painting. Light comes from the top left.
 """
 import math
 import random
@@ -10,16 +11,19 @@ from collections import OrderedDict
 
 import pygame
 
+from . import pixel
 from .data import DOUGHS, INGREDIENTS, RECIPES, components_for
+from .pixel import PX
 
-SS = 4                      # supersampling factor
-_CACHE_MAX = 320
+_CACHE_MAX = 480
 _cache = OrderedDict()
 
 WHITE = (255, 255, 255)
-CHAR, CHAR_LO, CHAR_HI = (52, 44, 42), (28, 23, 23), (92, 82, 78)
-EMBER = (214, 92, 38)
+CHAR, CHAR_LO, CHAR_HI = (56, 56, 62), (34, 33, 38), (104, 104, 110)
+EMBER = (236, 98, 40)
 INK = (74, 42, 26)
+OUTLINE = (33, 19, 14)
+EDGE = 0.75
 
 
 # ==================================================================== geometry
@@ -27,15 +31,14 @@ def mix(a, b, t):
     return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
 
+_UNIT = {n: [(math.cos(i * math.tau / n), math.sin(i * math.tau / n)) for i in range(n)] for n in (12, 20, 44)}
+
+
 def ell(cx, cy, rx, ry=None, r=0, n=44):
     ry = rx if ry is None else ry
     ca, sa = math.cos(math.radians(r)), math.sin(math.radians(r))
-    out = []
-    for i in range(n):
-        a = i * math.tau / n
-        x, y = rx * math.cos(a), ry * math.sin(a)
-        out.append((cx + x * ca - y * sa, cy + x * sa + y * ca))
-    return out
+    a, b, c, d = rx * ca, -ry * sa, rx * sa, ry * ca
+    return [(cx + a * x + b * y, cy + c * x + d * y) for x, y in _UNIT[n]]
 
 
 def smooth(pts, closed=True, n=8):
@@ -46,13 +49,12 @@ def smooth(pts, closed=True, n=8):
             p = [pts[(i + k) % m] for k in (-1, 0, 1, 2)]
         else:
             p = [pts[min(m - 1, max(0, i + k))] for k in (-1, 0, 1, 2)]
+        cx, cy = ((0.5 * (p[2][d] - p[0][d]), 0.5 * (2 * p[0][d] - 5 * p[1][d] + 4 * p[2][d] - p[3][d]),
+                   0.5 * (3 * p[1][d] - p[0][d] - 3 * p[2][d] + p[3][d])) for d in (0, 1))
+        x, y = p[1]
         for j in range(n):
             t = j / n
-            out.append(tuple(
-                0.5 * (2 * p[1][d] + (p[2][d] - p[0][d]) * t
-                       + (2 * p[0][d] - 5 * p[1][d] + 4 * p[2][d] - p[3][d]) * t * t
-                       + (3 * p[1][d] - p[0][d] - 3 * p[2][d] + p[3][d]) * t ** 3)
-                for d in (0, 1)))
+            out.append((x + t * (cx[0] + t * (cx[1] + t * cx[2])), y + t * (cy[0] + t * (cy[1] + t * cy[2]))))
     if not closed:
         out.append(pts[-1])
     return out
@@ -69,16 +71,6 @@ def wob(cx, cy, rx, ry, amp, n, seed):
     return smooth(pts)
 
 
-def frill(cx, cy, rx, ry, waves, amp, n=140):
-    """Ruffled ellipse."""
-    out = []
-    for i in range(n):
-        a = i * math.tau / n
-        k = 1 + amp * math.sin(a * waves) + amp * 0.5 * math.sin(a * (waves * 2 + 1) + 1)
-        out.append((cx + rx * k * math.cos(a), cy + ry * k * math.sin(a)))
-    return out
-
-
 def rbox(x, y, w, h, r):
     out = []
     for cx, cy, a0 in ((x + w - r, y + h - r, 0), (x + r, y + h - r, 90),
@@ -89,12 +81,55 @@ def rbox(x, y, w, h, r):
     return out
 
 
+def rough(pts, amp, seed):
+    """Crisp, uneven outline for batter and crusts."""
+    rnd = random.Random(seed)
+    out, dx, dy = [], 0, 0
+    for x, y in pts:
+        dx, dy = dx * 0.45 + rnd.uniform(-amp, amp), dy * 0.45 + rnd.uniform(-amp, amp)
+        out.append((x + dx, y + dy))
+    return out
+
+
+_TILE = 160
+_tiles = OrderedDict()
+
+
+def _tile(n, lo, hi, seed):
+    """White square whose alpha is cloudy noise (n lumps across), faded in from lo to hi."""
+    key = (n, lo, hi, seed)
+    tile = _tiles.get(key)
+    if tile is None:
+        rnd = random.Random(seed * 1000 + n)
+        total = pygame.Surface((_TILE, _TILE), 0, 32)
+        for m, weight in ((n, 150), (n * 2, 70), (n * 4, 35)):
+            m = min(m, _TILE)
+            noise = pygame.image.frombuffer(rnd.getrandbits(m * m * 24).to_bytes(m * m * 3, "big"), (m, m), "RGB")
+            octave = pygame.Surface((m, m), 0, 32)
+            octave.blit(noise, (0, 0))
+            octave = pygame.transform.smoothscale(octave, (_TILE, _TILE))
+            octave.fill((weight,) * 3, special_flags=pygame.BLEND_RGB_MULT)
+            total.blit(octave, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+        ramp = []
+        for v in range(256):
+            t = min(1, max(0, (v / 255 - lo) / (hi - lo)))
+            ramp.append(int(255 * t * t * (3 - 2 * t)))
+        data = bytearray(b"\xff" * (_TILE * _TILE * 4))
+        data[3::4] = pygame.image.tostring(total, "RGB")[::3].translate(bytes(ramp))
+        tile = pygame.image.frombuffer(bytes(data), (_TILE, _TILE), "RGBA")
+        _tiles[key] = tile
+        while len(_tiles) > 48:
+            _tiles.popitem(last=False)
+    return tile
+
+
 # ====================================================================== canvas
 class Canvas:
     """Surface plus a 2x2 matrix and offset, so parts can be placed anywhere."""
 
-    def __init__(self, surf, m, o):
+    def __init__(self, surf, m, o, ap):
         self.surf, self.m, self.o = surf, m, o
+        self.ap = ap            # canvas pixels per finished art pixel
         self.k = math.sqrt(abs(m[0] * m[3] - m[1] * m[2]))
 
     def at(self, x=0, y=0, s=1.0, r=0, flip=False, sy=1.0):
@@ -103,7 +138,7 @@ class Canvas:
         sx = -s if flip else s
         p, q, u, v = ca * sx, -sa * s * sy, sa * sx, ca * s * sy
         return Canvas(self.surf, (a * p + b * u, a * q + b * v, c * p + d * u, c * q + d * v),
-                      self.pt((x, y)))
+                      self.pt((x, y)), self.ap)
 
     def pt(self, p):
         a, b, c, d = self.m
@@ -136,13 +171,21 @@ class Canvas:
             s, c, [(x - ox, y - oy) for x, y in px]))
 
     def ell(self, cx, cy, rx, ry, col, r=0):
-        self.poly(ell(cx, cy, rx, ry, r), col)
+        big = max(rx, ry) * self.k      # tiny dots need fewer corners
+        if big < 0.42 * self.ap:
+            return
+        self.poly(ell(cx, cy, rx, ry, r, 12 if big < 6 else 20 if big < 16 else 44), col)
 
     def line(self, pts, w, col, closed=False):
+        wide = w * self.k / self.ap
+        if closed and wide > 0.12:
+            wide = max(wide, EDGE)      # rims keep overlapping parts apart at any size
+        if wide < 0.5:
+            return                      # would only blur the art pixel under it
         px = [self.pt(p) for p in pts]
         if closed:
             px.append(px[0])
-        h = max(0.7, w * self.k / 2)
+        h = max(0.9, wide) * self.ap / 2
 
         def fn(s, ox, oy, c):
             q = [(x - ox, y - oy) for x, y in px]
@@ -161,26 +204,46 @@ class Canvas:
 
     def soft(self, cx, cy, rx, ry, a=70, col=(50, 26, 12), r=0, steps=9):
         """Blurry ellipse: shadow or glow."""
-        rings = [[self.pt(p) for p in ell(cx, cy, rx * k, ry * k, r)]
-                 for k in (1 - i / steps * 0.75 for i in range(steps))]
+        x0, y0 = self.pt((cx, cy))
+        edge = [self.pt(p) for p in ell(cx, cy, rx, ry, r, 20 if rx * self.k < 40 else 44)]
+        arms = [(x - x0, y - y0) for x, y in edge]
 
         def fn(s, ox, oy, c):
-            for i, ring in enumerate(rings):
-                t = (i + 1) / steps
+            px, py = x0 - ox, y0 - oy
+            for i in range(steps):
+                t, k = (i + 1) / steps, 1 - i / steps * 0.75
                 pygame.draw.polygon(s, (*col, int(a * t * t * (3 - 2 * t))),
-                                    [(x - ox, y - oy) for x, y in ring])
-        self._paint(rings[0], 0, (*col, 1), fn)
+                                    [(px + x * k, py + y * k) for x, y in arms])
+        self._paint(edge, 0, (*col, 1), fn)
 
     def clip(self, pts, base):
         return _Clip(self, pts, base)
 
-    def solid(self, pts, base, lo, d=4.0, edge=None, ew=2.2):
-        """Filled shape with a shaded lower-right side and an optional rim line."""
+    def solid(self, pts, base, lo, d=4.0, edge=None, ew=1.2):
+        """Filled shape shading to lo at the lower right, with an optional rim line."""
         if edge:
             self.line(pts, ew, edge, True)
+        steps = max(1, min(5, int(d * self.k / 2.5)))
         with self.clip(pts, lo) as k:
             dx, dy = self.screen(-d * 0.6, -d)
-            k.poly([(x + dx, y + dy) for x, y in pts], base)
+            for i in range(1, steps + 1):
+                t = i / steps
+                k.poly([(x + dx * t, y + dy * t) for x, y in pts], mix(lo, base, t))
+
+    def tex(self, col, n, lo, hi, seed, a=255, off=0.0):
+        """Cloudy patches of a colour over the whole canvas; use inside clip()."""
+        size = max(8, int(112 * self.k))
+        if size / n < 1.5 * self.ap:
+            return                      # lumps too fine for the pixel grid
+        img = pygame.transform.smoothscale(_tile(n, lo, hi, seed), (size, size))
+        img.fill((*col, a), special_flags=pygame.BLEND_RGBA_MULT)
+        o = off * self.k
+        self.surf.blit(img, (self.o[0] - size / 2 + o, self.o[1] - size / 2 + o * 1.4))
+
+    def bump(self, n, seed, light, dark, off):
+        """Lumpy, crisp surface lit from the top left."""
+        self.tex(dark, n, 0.5, 0.72, seed, 230, off)
+        self.tex(light, n, 0.53, 0.72, seed, 220, -off)
 
 
 class _Clip:
@@ -197,7 +260,7 @@ class _Clip:
         self.tmp = pygame.Surface(size, pygame.SRCALPHA)
         self.tmp.fill(self.base)
         c = self.c
-        return Canvas(self.tmp, c.m, (c.o[0] - self.x, c.o[1] - self.y))
+        return Canvas(self.tmp, c.m, (c.o[0] - self.x, c.o[1] - self.y), c.ap)
 
     def __exit__(self, *exc):
         mask = pygame.Surface(self.tmp.get_size(), pygame.SRCALPHA)
@@ -205,6 +268,11 @@ class _Clip:
         pygame.draw.polygon(mask, WHITE, [(x - self.x, y - self.y) for x, y in self.px])
         self.tmp.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
         self.c.surf.blit(self.tmp, (self.x, self.y))
+
+
+def coarse(c):
+    """True when the picture is so small that only its main shapes will show."""
+    return c.k / c.ap < 0.28
 
 
 def pick(state, raw, cooked, burnt):
@@ -225,13 +293,11 @@ def cracks(k, seed, spread=24, n=4):
             a += rnd.uniform(-0.9, 0.9)
             x, y = x + 5 * math.cos(a), y + 4 * math.sin(a)
             pts.append((x, y))
-        k.line(pts, 1.8, EMBER)
+        k.line(pts, max(1.8, 0.8 * k.ap / k.k), EMBER)
 
 
 # ================================================================= ingredients
-def i_fish(c, st, shadow=True):
-    if shadow:
-        c.soft(2, 22, 42, 9)
+def i_fish(c, st):
     c = c.at(0, 0, 1, -10)
     if st == "raw":
         edge = (52, 84, 108)
@@ -258,86 +324,111 @@ def i_fish(c, st, shadow=True):
         c.ell(-34.5, -4.2, 1.1, 1.1, WHITE)
         c.curve([(-46, 5), (-41, 7), (-38, 6)], 1.4, edge)
         return
-    base, lo, hi = pick(st, 0, ((240, 172, 56), (204, 120, 30), (255, 212, 112)), (CHAR, CHAR_LO, CHAR_HI))
-    edge = pick(st, 0, (156, 84, 22), (18, 14, 14))
-    body = smooth([(-46, 4), (-40, -11), (-25, -14), (-14, -20), (0, -17), (12, -17), (22, -8), (31, -8),
-                   (42, -17), (47, -10), (43, 0), (47, 11), (39, 14), (29, 7), (18, 13), (6, 14), (-6, 19),
-                   (-20, 16), (-34, 17)])
-    c.line(body, 2.4, edge, True)
+    fillet(c, st)
+
+
+def fillet(c, st):
+    """Long battered fillet, thick at the left and tapering to a tail."""
+    base, lo, hi = pick(st, 0, ((238, 164, 58), (170, 86, 22), (255, 216, 128)), (CHAR, CHAR_LO, CHAR_HI))
+    edge = pick(st, 0, (122, 58, 16), (14, 10, 10))
+    body = rough(smooth([(-47, 5), (-43, -9), (-30, -15), (-14, -19), (4, -18), (18, -13), (29, -9), (37, -10),
+                         (46, -14), (47, -7), (44, 1), (47, 10), (38, 11), (29, 10), (16, 15), (-4, 18),
+                         (-24, 19), (-39, 16)], n=7), 0.8, 4)
+    c.line(body, 1.3, edge, True)
     with c.clip(body, lo) as k:
-        dx, dy = c.screen(-2.5, -5)
-        k.poly([(x + dx, y + dy) for x, y in body], base)
-        rnd = random.Random(4)
-        for _ in range(22):
-            x, y = rnd.uniform(-42, 42), rnd.uniform(-15, 13)
-            w = rnd.uniform(2, 5)
-            k.ell(x, y, w, w * 0.6, mix(base, lo, 0.55))
-            k.ell(x - 0.8, y - 1, w * 0.7, w * 0.4, mix(base, hi, 0.6))
-        k.curve([(-38, -6), (-22, -10), (-8, -13), (8, -11)], 3.6, hi)
-        k.curve([(-32, 2), (-14, -2), (6, -2)], 1.8, mix(base, hi, 0.7))
+        dx, dy = c.screen(-1, -2)
+        for i in range(1, 5):
+            k.poly([(x * (1 - i * 0.012) + dx * i, y * (1 - i * 0.03) + dy * i * 0.8) for x, y in body], mix(lo, base, i / 4))
+        k.bump(15, 5, mix(base, hi, 0.75), mix(base, lo, 0.8), 0.7)
         if st == "burnt":
             cracks(k, 3, 32, 5)
+            return
+        k.tex((176, 88, 24), 9, 0.52, 0.8, 7, 200)
+        k.line(body, 3.2, (150, 74, 20, 120), True)
+        k.soft(-14, -8, 26, 6, 150, (255, 226, 150), -4)
+        for a in ([(-37, -5), (-30, -10), (-20, -12)], [(-12, -13), (0, -14), (9, -11)], [(-30, 4), (-22, 2), (-15, 3)],
+                  [(2, 0), (10, -2), (17, 0)], [(35, -6), (42, -9)]):
+            k.curve(a, 1.5, (255, 240, 200))
 
 
 def stick(c, x, y, ln, w, r, st, seed=0):
-    top, side, end = pick(st, ((252, 240, 190), (226, 204, 138), (255, 248, 216)),
-                          ((252, 202, 78), (222, 146, 36), (200, 116, 28)), (CHAR, CHAR_LO, CHAR_HI))
+    """One thick straight-cut chip."""
+    top, side, end = pick(st, ((250, 240, 200), (220, 202, 146), (255, 250, 224)),
+                          ((255, 226, 142), (236, 182, 88), (204, 134, 50)), (CHAR, CHAR_LO, CHAR_HI))
+    if st == "cooked":
+        top = mix(top, (246, 196, 96), (seed * 37 % 10) / 14)
     c = c.at(x, y, 1, r)
-    h = ln / 2
-    body = smooth([(-w / 2, -h), (w / 2, -h + 1), (w / 2 + 0.6, 0), (w / 2, h), (-w / 2, h - 1), (-w / 2 - 0.4, 0)], n=5)
-    c.line(body, 1.8, pick(st, (190, 162, 96), (164, 92, 20), (16, 12, 12)), True)
-    with c.clip(body, top) as k:
-        k.poly([(w * 0.12, -h - 2), (w, -h - 2), (w, h + 2), (w * 0.12, h + 2)], side)
-        k.ell(0, -h, w, 3.4, end)
-        k.ell(0, h, w, 2.6, end)
-        k.line([(-w * 0.26, -h * 0.6), (-w * 0.26, h * 0.3)], w * 0.16,
-               pick(st, WHITE, (255, 234, 150), CHAR_HI))
-        if st == "burnt" and seed % 2:
-            k.line([(0, -4), (2, 2), (-1, 7)], 1.6, EMBER)
+    h, b = ln / 2, (seed * 53 % 7 - 3) * 0.35
+    body = [(-w / 2, -h + 1), (-w * 0.3, -h), (w * 0.36, -h + 0.6), (w / 2, -h + 2), (w / 2 + b, 0), (w / 2, h - 1),
+            (w * 0.3, h), (-w * 0.4, h - 0.6), (-w / 2, h - 2), (-w / 2 + b, 0)]
+    dx, dy = c.screen(0.7, 1.7)
+    dark = pick(st, (176, 152, 104), (178, 112, 38), (12, 9, 9))
+    c.poly([(p + dx, q + dy) for p, q in body], dark)
+    c.line(body, 0.9, dark, True)
+    # the long face turned away from the light is the darker one
+    sgn = 1 if c.m[0] + c.m[2] > 0 else -1
+    c.poly(body, top)
+    c.poly([(sgn * w * 0.24, -h + 0.6), (sgn * w * 0.42, -h + 1), (sgn * w / 2 + b, 0), (sgn * w * 0.42, h - 0.8),
+            (sgn * w * 0.24, h - 0.4), (sgn * w * 0.24 + b, 0)], side)
+    for q in (-h, h):
+        c.poly([(-w * 0.44, q * 0.98), (w * 0.44, q * 0.97), (w * 0.4, q * 0.88), (0, q * 0.84), (-w * 0.4, q * 0.9)], end)
+    c.line([(-sgn * w * 0.26, -h * 0.7), (-sgn * w * 0.26 + b, h * 0.1)], w * 0.13, pick(st, WHITE, (255, 246, 206), CHAR_HI))
+    if st == "cooked" and seed % 3 == 0:
+        c.line([(-sgn * w * 0.1, h * 0.35), (-sgn * w * 0.12, h * 0.62)], w * 0.2, (212, 142, 56))
+    if st == "burnt" and seed % 3 == 0:
+        c.line([(0, -4), (2, 2), (-1, 7)], 1.4, EMBER)
 
 
-def i_chips(c, st, shadow=True):
-    if shadow:
-        c.soft(0, 32, 42, 9)
-    for i, (x, y, ln, r) in enumerate([
-            (-24, -6, 60, -30), (24, -6, 60, 30), (-10, -10, 66, -11), (10, -10, 66, 12),
-            (0, -12, 64, 1), (-26, 10, 48, -56), (26, 11, 48, 58), (-13, 9, 54, -24),
-            (14, 10, 54, 27), (1, 11, 56, 5), (-10, 24, 50, -78), (13, 26, 48, 82)]):
-        stick(c, x, y, ln, 11, r, st, i)
+def pile(c, n, w, y0, y1, ln, thick, st, seed):
+    """Heap of chips: narrow at the back (y0), full width at the front (y1)."""
+    rnd = random.Random(seed)
+    for i in range(n):
+        t = i / (n - 1)
+        hw = w * (0.42 + 0.58 * math.sin(min(1, t * 1.7) * math.pi / 2)) - ln * 0.4
+        x = hw * (((i * 0.618) % 1) * 2 - 1)
+        # chips near the ends lie flatter so that none stick out of the heap
+        steep = rnd.uniform(10, 42) if i % 3 else rnd.uniform(42, 74) * (1 - 0.6 * abs(x) / hw)
+        tilt = 90 + steep * (-1) ** (i // 2)
+        stick(c, x, y0 + (y1 - y0) * t, ln * rnd.uniform(0.82, 1.12), thick * rnd.uniform(0.9, 1.1), tilt, st, i)
 
 
-def i_patty(c, st, shadow=True):
-    if shadow:
-        c.soft(2, 24, 46, 14)
-    base, lo, hi = pick(st, ((226, 96, 92), (176, 56, 60), (246, 142, 130)),
-                        ((134, 76, 42), (84, 44, 24), (174, 108, 64)), (CHAR, CHAR_LO, CHAR_HI))
-    side = wob(0, 9, 43, 27, 0.02, 14, 2)
-    top = wob(0, -3, 43, 28, 0.025, 14, 2)
-    edge = pick(st, (140, 38, 46), (54, 26, 14), (14, 10, 10))
-    c.line(side, 2.6, edge, True)
-    c.line(top, 2.6, edge, True)
-    c.poly(side, lo)
+def i_chips(c, st):
+    if not coarse(c):
+        pile(c, 27, 50, -24, 26, 52, 8.6, st, 12)
+        return
+    # too few pixels for a heap: a handful of thick chips instead
+    for i, (x, y, ln, r) in enumerate(((-22, -8, 58, -32), (22, -8, 58, 32), (-7, -14, 60, -10), (12, -13, 60, 14), (-24, 14, 50, -58),
+                                       (25, 15, 50, 58), (2, 2, 58, 2), (-10, 26, 60, -78), (14, 28, 54, 82))):
+        stick(c, x, y, ln, 14, r, st, i)
+
+
+def i_patty(c, st):
+    base, lo, hi = pick(st, ((218, 88, 84), (158, 44, 50), (246, 142, 130)),
+                        ((122, 68, 38), (62, 30, 16), (190, 122, 74)), (CHAR, CHAR_LO, CHAR_HI))
+    side = rough(smooth(ell(0, 9, 43, 27, n=20)), 0.5, 2)
+    top = rough(smooth(ell(0, -3, 43, 28, n=20)), 0.5, 3)
+    edge = pick(st, (116, 28, 38), (36, 16, 8), (10, 8, 8))
+    c.line(side, 1.4, edge, True)
+    with c.clip(side, lo) as k:
+        k.bump(26, 4, mix(lo, base, 0.6), edge, 0.6)
+    c.line(top, 1.2, edge, True)
     with c.clip(top, base) as k:
-        k.soft(-14, -14, 34, 20, 150, hi)
-        rnd = random.Random(8)
-        for _ in range(34):
-            x, y = rnd.uniform(-38, 38), rnd.uniform(-28, 22)
-            k.ell(x, y, rnd.uniform(1.2, 3), rnd.uniform(1, 2),
-                  pick(st, (252, 206, 194), mix(base, lo, 0.7), CHAR_LO) if rnd.random() < 0.6 else mix(base, hi, 0.6))
-        if st != "raw":
-            for x in (-26, -9, 8, 25):
-                k.line([(x - 9, 24), (x + 11, -32)], 5, pick(st, 0, (66, 34, 20), (20, 16, 16)))
+        k.soft(-14, -14, 36, 22, 150, hi)
+        k.bump(24, 8, mix(base, hi, 0.8), lo, 0.8)
+        if st == "raw":
+            k.tex((255, 212, 200), 34, 0.62, 0.74, 5, 230)
+            k.curve([(-32, -10), (-20, -21), (-4, -25)], 2, (255, 214, 206))
+            return
+        for x in (-26, -9, 8, 25):
+            k.line([(x - 9, 24), (x + 11, -32)], 4.6, pick(st, 0, (44, 20, 10), (16, 12, 12)))
         if st == "cooked":
-            k.curve([(-32, -10), (-20, -21), (-4, -25)], 3, (226, 168, 116))
-        if st == "burnt":
+            for a in ([(-34, -8), (-29, -15)], [(-15, -23), (-5, -25)], [(-22, 6), (-16, 4)], [(2, -10), (6, -12)]):
+                k.line(a, 1.7, (246, 204, 156))
+        else:
             cracks(k, 5, 30, 6)
-    if st == "raw":
-        c.curve([(-33, -10), (-21, -21), (-5, -25)], 3, (255, 190, 178))
 
 
-def i_steak(c, st, shadow=True):
-    if shadow:
-        c.soft(2, 26, 44, 12)
+def i_steak(c, st):
     shape = smooth([(-44, -4), (-34, -25), (-10, -31), (14, -25), (34, -27), (46, -12), (41, 8), (24, 17),
                     (8, 28), (-16, 30), (-36, 20)])
     fat, fatlo = pick(st, ((255, 232, 214), (232, 192, 172)), ((226, 172, 104), (176, 116, 62)), ((78, 68, 64), CHAR_LO))
@@ -345,13 +436,14 @@ def i_steak(c, st, shadow=True):
                         ((142, 74, 44), (92, 44, 26), (182, 108, 68)), (CHAR, CHAR_LO, CHAR_HI))
     edge = pick(st, (150, 70, 66), (74, 36, 20), (14, 10, 10))
     under = [(x, y + 6) for x, y in shape]
-    c.line(under, 2.4, edge, True)
+    c.line(under, 1.3, edge, True)
     c.poly(under, fatlo)
-    c.line(shape, 2.4, edge, True)
+    c.line(shape, 1.3, edge, True)
     c.poly(shape, fat)
     inner = [(x * 0.87 + 0.5, y * 0.85) for x, y in shape]
     with c.clip(inner, base) as k:
         k.soft(-14, -14, 34, 20, 130, hi)
+        k.bump(20, 6, mix(base, hi, 0.7), lo, 0.6)
         if st == "raw":
             for p in ([(-34, 2), (-20, -4), (-8, 2), (4, -2)], [(-22, 18), (-12, 10), (0, 14)], [(-18, -20), (-8, -13), (6, -16)],
                       [(8, 12), (16, 4), (30, 2)], [(20, -16), (28, -8), (36, -10)]):
@@ -375,10 +467,11 @@ def lamb_cube(c, x, y, w, st, seed, r=0):
     base, lo, hi = pick(st, ((232, 122, 124), (190, 76, 88), (250, 176, 170)),
                         ((158, 88, 46), (102, 50, 26), (208, 136, 78)), (CHAR, CHAR_LO, CHAR_HI))
     body = wob(0, 0, 12, 14, 0.07, 9, seed)
-    c.line(body, 2.4, pick(st, (146, 52, 66), (66, 30, 16), (14, 10, 10)), True)
+    c.line(body, 1.3, pick(st, (146, 52, 66), (66, 30, 16), (14, 10, 10)), True)
     with c.clip(body, lo) as k:
         dx, dy = c.screen(-3, -4)
         k.poly([(a + dx, b + dy) for a, b in body], base)
+        k.bump(40, seed % 4, mix(base, hi, 0.8), lo, 0.8)
         if st == "raw":
             k.curve([(-8, 4), (0, 1), (9, 5)], 3, (255, 226, 218))
         else:
@@ -393,9 +486,7 @@ def lamb_cube(c, x, y, w, st, seed, r=0):
             k.ell(-6, 8, 1.6, 0.9, (110, 146, 54))
 
 
-def i_lamb(c, st, shadow=True):
-    if shadow:
-        c.soft(4, 24, 38, 9, 60)
+def i_lamb(c, st):
     c = c.at(0, 0, 1, -34)
     wood = pick(st, (224, 184, 122), (206, 158, 92), (84, 66, 54))
     c.line([(-53, 0), (54, 0)], 5.4, mix(wood, INK, 0.6))
@@ -404,47 +495,45 @@ def i_lamb(c, st, shadow=True):
         lamb_cube(c, x, 0, 27, st, 11 + i)
 
 
-def i_roast(c, st, shadow=True):
-    if shadow:
-        c.soft(0, 30, 46, 10)
-    base, lo, hi = pick(st, ((250, 212, 190), (226, 166, 148), (255, 238, 224)),
-                        ((222, 134, 44), (166, 80, 22), (252, 192, 96)), (CHAR, CHAR_LO, CHAR_HI))
-    edge = pick(st, (184, 114, 100), (112, 50, 14), (14, 10, 10))
-    bone, blo = pick(st, (255, 246, 232), (252, 240, 214), (128, 116, 108)), pick(st, (222, 190, 172), (214, 180, 130), CHAR_LO)
+def i_roast(c, st):
+    base, lo, hi = pick(st, ((248, 208, 186), (214, 148, 132), (255, 240, 228)),
+                        ((206, 112, 38), (112, 46, 14), (255, 196, 104)), (CHAR, CHAR_LO, CHAR_HI))
+    edge = pick(st, (166, 96, 84), (74, 28, 8), (12, 9, 9))
+    bone, blo = pick(st, (255, 246, 232), (250, 234, 204), (128, 116, 108)), pick(st, (222, 190, 172), (196, 156, 108), CHAR_LO)
 
-    def leg(k, x, y, s, r):
-        k = k.at(x, y, s, r)
-        for dy in (-3.4, 3.4):
-            k.ell(33, dy, 5.4, 5.0, edge)
-        k.line([(16, 0), (31, 0)], 8.6, edge)
+    def skin(k, seed):
+        if st == "raw":
+            k.tex((228, 160, 146), 34, 0.6, 0.72, seed, 150)
+        else:
+            k.tex(pick(st, 0, (112, 42, 12), CHAR_LO), 10, 0.46, 0.78, seed, 220)
+            k.tex(pick(st, 0, (246, 170, 74), CHAR_HI), 26, 0.62, 0.8, seed + 1, 150)
+
+    def leg(x, y, s, r):
+        k = c.at(x, y, s, r)
+        k.line([(16, 0), (31, 0)], 7.4, edge)
         k.line([(16, 0), (31, 0)], 5.6, bone)
         for dy in (-3.2, 3.2):
-            k.solid(ell(33, dy, 4.2, 3.9), bone, blo, 1.4)
-        k.solid(smooth([(-18, 0), (-12, -14), (2, -15), (14, -8), (22, -4), (22, 4), (14, 8), (0, 15), (-13, 13)]),
-                base, lo, 5, edge)
-        hx, hy = k.screen(-5, -8)
-        k.ell(hx, hy, 6, 2.6, hi, -r - 20)
-    leg(c, 20, -6, 0.86, -38)
+            k.solid(ell(33, dy, 4.4, 4.1), bone, blo, 2, edge)
+        shape = smooth([(-18, 0), (-12, -14), (2, -15), (14, -8), (22, -4), (22, 4), (14, 8), (0, 15), (-13, 13)])
+        k.solid(shape, base, lo, 8, edge)
+        with k.clip(shape, (0, 0, 0, 0)) as q:
+            skin(q, 9)
+            hx, hy = k.screen(-5, -8)
+            q.soft(hx, hy, 11, 6, 200, hi, -r)
+            q.ell(hx, hy, 4.4, 1.3, pick(st, WHITE, (255, 238, 206), CHAR_HI), -r - 14)
+    leg(20, -6, 0.86, -38)
     body = smooth([(-45, 8), (-40, -12), (-22, -27), (2, -29), (22, -20), (33, 0), (31, 20), (10, 30), (-20, 30), (-39, 23)])
-    c.line(body, 2.4, edge, True)
-    with c.clip(body, lo) as k:
-        k.poly([(x - 3, y - 7) for x, y in body], base)
-        k.soft(-14, -16, 28, 14, 210, hi)
-        if st == "cooked":
-            k.soft(4, 26, 34, 12, 120, (140, 60, 14))
-            rnd = random.Random(6)
-            for _ in range(14):
-                k.ell(rnd.uniform(-38, 24), rnd.uniform(-22, 20), 1.7, 1, (120, 74, 20))
-        elif st == "raw":
-            rnd = random.Random(6)
-            for _ in range(20):
-                k.ell(rnd.uniform(-38, 26), rnd.uniform(-22, 24), 1.2, 1, (232, 178, 160))
-        else:
+    c.solid(body, base, lo, 12, edge)
+    with c.clip(body, (0, 0, 0, 0)) as k:
+        skin(k, 3)
+        k.soft(-14, -15, 26, 12, 230, hi)
+        k.curve([(-34, -11), (-24, -19), (-12, -22)], 2.2, pick(st, WHITE, (255, 240, 208), CHAR_HI))
+        k.line([(-4, -25), (4, -25)], 1.6, pick(st, WHITE, (255, 226, 170), CHAR_HI))
+        if st == "burnt":
             cracks(k, 14, 32, 6)
-    c.solid(smooth([(-32, 6), (-22, -5), (-6, -3), (4, 6), (-6, 11), (-14, 9), (-19, 18), (-29, 16)]), base, lo, 4, edge)
-    c.curve([(-26, 5), (-19, 0), (-8, 1)], 2.4, hi)
-    leg(c, 14, 13, 1.0, -14)
-    c.curve([(-34, -11), (-22, -20), (-6, -23)], 3.4, pick(st, WHITE, (255, 226, 158), CHAR_HI))
+    c.solid(smooth([(-32, 6), (-22, -5), (-6, -3), (4, 6), (-6, 11), (-14, 9), (-19, 18), (-29, 16)]), base, lo, 7, edge)
+    c.curve([(-26, 5), (-19, 0), (-10, 0)], 1.6, pick(st, WHITE, (255, 226, 170), CHAR_HI))
+    leg(14, 13, 1.0, -14)
 
 
 def noodles(c, st, rx=40, ry=27, seed=3, cy=0):
@@ -456,23 +545,28 @@ def noodles(c, st, rx=40, ry=27, seed=3, cy=0):
     c.poly(mound, lo)
     rnd = random.Random(seed)
     with c.clip([(x * 1.02, y) for x, y in mound], lo) as k:
-        for i in range(30):
-            t = 1 - i / 34
+        n, fat = (9, 2.0) if coarse(c) else (30, 1.0)
+        for i in range(n):
+            t = 1 - i / (n * 1.13)
             a0 = rnd.uniform(0, 360)
             ox, oy = rnd.uniform(-7, 7) * (1 - t * 0.6), rnd.uniform(-5, 5) * (1 - t * 0.6) - (1 - t) * 5
             arc = [(ox + rx * t * math.cos(math.radians(a0 + j * 16)),
                     cy + oy + ry * t * math.sin(math.radians(a0 + j * 16))) for j in range(12)]
-            k.line(arc, 5.0, mix(lo, INK, 0.18) if st != "burnt" else (14, 10, 10))
-            k.line(arc, 3.2, base if i % 3 else hi)
+            k.line(arc, 5.0 * fat, mix(lo, INK, 0.18) if st != "burnt" else (14, 10, 10))
+            k.line(arc, 3.0 * fat, base if i % 3 else hi)
         if st == "burnt":
             cracks(k, seed, 28, 5)
 
 
-def i_pasta(c, st, shadow=True):
+def i_pasta(c, st):
     if st == "raw":
-        if shadow:
-            c.soft(2, 26, 40, 9, 60)
         c = c.at(0, 0, 1, -38)
+        if coarse(c):
+            for i in range(5):
+                y = (i - 2) * 7
+                c.line([(-46, y * 1.2), (-8, y * 0.8), (8, y * 0.8), (46, y * 1.2)], 8, [(252, 226, 142), (218, 150, 62)][i % 2])
+            c.poly(rbox(-9, -17, 18, 34, 3), (66, 122, 190))
+            return
         cols = [(250, 214, 112), (240, 192, 78), (255, 230, 150), (232, 178, 62)]
         for i in range(13):
             y = (i - 6) * 2.5
@@ -487,24 +581,22 @@ def i_pasta(c, st, shadow=True):
         c.solid(rbox(-8, -16, 16, 32, 3), (52, 112, 176), (34, 78, 136), 3, (26, 56, 100), 2)
         c.line([(-3, -11), (-3, 11)], 2, (140, 188, 226))
         return
-    if shadow:
-        c.soft(0, 24, 46, 14)
     noodles(c, st, 42, 30)
     if st == "cooked":
         c.curve([(-22, -14), (-8, -21), (8, -20)], 2.4, WHITE)
 
 
 # ---- never cooked
-def i_dough(c, st, gf=False, shadow=True, px=100):
-    if shadow:
-        c.soft(2, 7, 48, 46, 80)
+def i_dough(c, st, gf=False):
     a, lo, edge = ((240, 212, 164), (214, 176, 118), (170, 124, 70)) if gf else ((252, 232, 192), (232, 200, 146), (190, 146, 88))
     out = wob(0, 0, 46, 45, 0.012, 16, 5)
     c.solid(out, a, lo, 4, edge)
     inner = wob(0, 1, 36, 35, 0.015, 14, 6)
     c.poly([(x - 0.8, y - 1.6) for x, y in inner], lo)
     c.poly(inner, mix(a, WHITE, 0.25))
-    c.soft(-10, -12, 22, 16, 120, WHITE)
+    with c.clip(out, (0, 0, 0, 0)) as k:
+        k.tex(lo, 18, 0.54, 0.8, 4, 130)
+        k.tex(WHITE, 24, 0.55, 0.75, 5, 190)
     rnd = random.Random(2)
     for _ in range(26 if gf else 9):
         x, y = rnd.uniform(-28, 28), rnd.uniform(-24, 26)
@@ -514,20 +606,6 @@ def i_dough(c, st, gf=False, shadow=True, px=100):
             c.ell(x, y, rnd.uniform(2, 3.6), rnd.uniform(1.6, 2.6), lo)
             c.ell(x + 0.6, y + 0.8, 1.8, 1.4, mix(a, WHITE, 0.5))
     c.curve([(-39, -8), (-32, -25), (-16, -37)], 3, WHITE)
-    if gf:
-        badge(c, 0, 1, 22)
-
-
-def badge(c, x, y, r):
-    """Small green GF tag."""
-    c = c.at(x, y, r / 20)
-    c.soft(1, 3, 23, 23, 100)
-    c.ell(0, 0, 20, 20, WHITE)
-    c.solid(ell(0, 0, 17.4), (52, 156, 76), (34, 118, 56), 3)
-    g = [(-9 + 6.2 * math.cos(math.radians(a)) + 1, 7.4 * math.sin(math.radians(a))) for a in range(-48, -345, -18)]
-    c.line(g + [(-2.4, 0.8), (-6.2, 0.8)], 3.4, WHITE)
-    c.line([(10.6, -7.2), (4, -7.2), (4, 7.6)], 3.4, WHITE)
-    c.line([(4, 0), (9, 0)], 3.4, WHITE)
 
 
 def prawn(c, x, y, s, r=0, flip=False, seed=0):
@@ -552,65 +630,79 @@ def prawn(c, x, y, s, r=0, flip=False, seed=0):
     body = outer + inner[::-1]
     ex, ey = outer[-1]
     c.curve([(ex + 1, ey + 2), (ex - 10, ey - 5), (ex - 22, ey + 1), (ex - 27, ey + 9)], 1.8, edge)
-    c.line(body, 2.8, edge, True)
+    c.line(body, 1.3, edge, True)
     with c.clip(body, base) as k:
         k.line([(p[0] * 0.9, p[1] * 0.9) for p in inner], 6, hi)
         k.line(outer, 4, lo)
         for i in range(3, 20, 3):
-            k.line([outer[i], inner[i]], 2, lo)
+            k.line([outer[i], inner[i]], 3 if coarse(k) else 2, lo)
         k.line([(p[0] * 0.9, p[1] * 0.9) for p in outer[6:14]], 2, (255, 196, 158))
     ix, iy = inner[-1]
     c.ell((ex + ix) / 2 + 2, (ey + iy) / 2 + 1, 2.4, 2.4, (36, 22, 24))
 
 
-def i_prawns(c, st, shadow=True):
-    if shadow:
-        c.soft(0, 32, 40, 9, 60)
+def i_prawns(c, st):
+    if coarse(c):
+        prawn(c, 7, -4, 1.45, -8)
+        return
     prawn(c, 17, -13, 0.92, 12)
     prawn(c, -11, 9, 1.12, -4)
 
 
-def i_chicken(c, st, shadow=True):
+def quarter(c):
+    """Dark roasted quarter chook: thigh with the drumstick and knuckle at the right."""
+    edge, lo, base = (52, 18, 6), (88, 32, 10), (178, 84, 28)
+    c.line([(20, -9), (38, -17)], 9, edge)
+    c.line([(20, -9), (38, -17)], 6.6, (232, 204, 162))
+    for x, y in ((38, -21), (41, -14)):
+        c.solid(ell(x, y, 5.4, 4.8), (250, 234, 206), (190, 150, 104), 2.4, (110, 70, 36))
+    body = rough(smooth([(-42, 4), (-36, -14), (-20, -24), (-4, -21), (8, -20), (22, -17), (29, -11), (27, -3), (14, 5),
+                         (6, 16), (-8, 24), (-26, 21), (-38, 17)]), 0.6, 6)
+    c.solid(body, base, lo, 11, edge, 1.5)
+    with c.clip(body, (0, 0, 0, 0)) as k:
+        k.tex((70, 22, 8), 8, 0.44, 0.72, 4, 235)
+        k.tex((236, 150, 62), 18, 0.58, 0.8, 8, 220)
+        k.curve([(6, -18), (1, -6), (4, 8)], 3, (66, 22, 8, 170))
+        k.soft(-20, -11, 16, 8, 210, (250, 178, 92), -24)
+        k.soft(16, -12, 9, 4, 190, (250, 178, 92), 10)
+        for a in ([(-33, -8), (-26, -16), (-18, -19)], [(10, -16), (19, -14)], [(-20, 2), (-12, -1)], [(-30, 9), (-26, 7)]):
+            k.line(smooth(a, False) if len(a) > 2 else a, 1.6, (255, 236, 202))
+
+
+def i_chicken(c, st):
     """Sticky BBQ drumstick."""
-    if shadow:
-        c.soft(2, 32, 42, 9, 70)
     c = c.at(0, 0, 1, 38)
-    edge = (74, 22, 12)
-    for dy in (-5, 5):
-        c.ell(42, dy, 7.2, 6.6, edge)
-    c.line([(14, 0), (40, 0)], 11, edge)
-    c.line([(14, 0), (40, 0)], 7.6, (252, 238, 212))
+    edge, bone = (64, 18, 8), (250, 234, 206)
+    c.line([(14, 0), (40, 0)], 9.4, edge)
+    c.line([(14, 0), (40, 0)], 7.4, bone)
     for dy in (-4.6, 4.6):
-        c.solid(ell(42, dy, 5.6, 5.2), (252, 238, 212), (214, 180, 136), 2)
-    meat = smooth([(-46, -2), (-39, -21), (-18, -27), (4, -19), (20, -8), (25, 0), (20, 9), (2, 21), (-20, 26), (-40, 17)])
-    c.line(meat, 2.6, edge, True)
-    with c.clip(meat, (112, 34, 16)) as k:
-        dx, dy = c.screen(-3, -6)
-        k.poly([(x + dx, y + dy) for x, y in meat], (176, 62, 26))
-        k.soft(-24, 0, 24, 16, 190, (222, 104, 40))
-        for a, b in ((-32, 12), (-10, 14), (4, 6), (-6, -14), (-36, -8), (10, -6)):
-            k.ell(a, b, 4, 2.6, (106, 32, 16), 20)
-        for x in (-28, -12, 4):
-            k.line([(x - 5, -30), (x + 5, 30)], 3.2, (92, 28, 14))
-        k.curve([(-40, 6), (-36, 13), (-24, 19)], 3.4, (255, 196, 140))
-        k.ell(-14, 18, 3, 1.8, (255, 196, 140))
+        c.solid(ell(42, dy, 6, 5.6), bone, (196, 156, 110), 3, edge)
+    meat = rough(smooth([(-46, -2), (-39, -21), (-18, -27), (4, -19), (20, -8), (25, 0), (20, 9), (2, 21), (-20, 26), (-40, 17)]), 0.4, 3)
+    c.solid(meat, (182, 72, 28), (84, 24, 10), 12, edge, 1.5)
+    with c.clip(meat, (0, 0, 0, 0)) as k:
+        k.tex((78, 20, 8), 10, 0.46, 0.7, 5, 230)
+        k.tex((232, 124, 50), 20, 0.6, 0.8, 6, 210)
+        hx, hy = k.screen(-14, -16)
+        k.soft(hx - 6, hy, 18, 9, 200, (240, 140, 66), 40)
+        k.curve([(-41, 3), (-37, 12), (-27, 18)], 2.8, (255, 222, 186))
+        k.line([(-16, 20), (-9, 19)], 2.2, (255, 222, 186))
+        k.line([(-24, 4), (-19, 6)], 1.8, (255, 206, 160))
 
 
 def ham_slice(c, x, y, rx, ry, r):
     c = c.at(x, y, 1, r)
     s = smooth([(-rx, 0), (-rx * 0.75, -ry * 0.85), (0, -ry), (rx * 0.8, -ry * 0.8), (rx, 0), (rx * 0.75, ry * 0.8), (0, ry), (-rx * 0.8, ry * 0.8)])
     c.soft(2, 5, rx, ry, 70)
-    c.line(s, 2.4, (190, 90, 104), True)
+    c.line(s, 1.3, (190, 90, 104), True)
     c.poly(s, (255, 236, 226))
     with c.clip([(p[0] * 0.88, p[1] * 0.86) for p in s], (250, 164, 172)) as k:
         k.soft(-rx * 0.3, -ry * 0.4, rx * 0.7, ry * 0.6, 170, (255, 200, 202))
+        k.tex((228, 122, 134), 22, 0.56, 0.76, 3, 150)
         k.curve([(-rx * 0.6, ry * 0.3), (-rx * 0.1, ry * 0.05), (rx * 0.6, ry * 0.35)], 2.2, (232, 130, 144))
         k.curve([(-rx * 0.2, -ry * 0.55), (rx * 0.2, -ry * 0.4), (rx * 0.6, -ry * 0.5)], 2.2, (255, 226, 222))
 
 
-def i_ham(c, st, shadow=True):
-    if shadow:
-        c.soft(0, 28, 44, 12, 60)
+def i_ham(c, st):
     ham_slice(c, 10, -16, 34, 22, 10)
     ham_slice(c, -8, -3, 36, 23, -8)
     # rolled slice in front
@@ -624,9 +716,7 @@ def i_ham(c, st, shadow=True):
     k.curve([(-34, 5), (-28, 6), (-27, -1), (-31, -4), (-33, 0), (-31, 2)], 1.8, (255, 236, 226))
 
 
-def i_pineapple(c, st, shadow=True):
-    if shadow:
-        c.soft(2, 40, 34, 7)
+def i_pineapple(c, st):
     c = c.at(0, 0, 1, 0)
     for i, (r, ln) in enumerate(((-62, 22), (62, 22), (-40, 28), (40, 28), (-20, 33), (20, 33), (0, 36))):
         k = c.at(0, -13, 1, r)
@@ -634,7 +724,7 @@ def i_pineapple(c, st, shadow=True):
         k.solid(leaf, (74, 158, 70) if i % 2 else (96, 180, 78), (44, 116, 56), 3, (30, 84, 44), 2)
         k.line([(0, -4), (0, -ln * 0.65)], 1.6, (156, 212, 104))
     body = smooth([(0, -17), (17, -13), (25, 4), (25, 22), (16, 38), (0, 42), (-16, 38), (-25, 22), (-25, 4), (-17, -13)])
-    c.line(body, 2.6, (146, 82, 16), True)
+    c.line(body, 1.3, (146, 82, 16), True)
     with c.clip(body, (248, 186, 44)) as k:
         k.soft(20, 28, 26, 34, 170, (208, 118, 20))
         k.soft(-12, -2, 18, 20, 190, (255, 226, 100))
@@ -647,29 +737,40 @@ def i_pineapple(c, st, shadow=True):
                     k.ell(a * 5.5, 12.5 + b * 5.5, 1.3, 1.3, (140, 76, 16))
 
 
-def bun_top(c, w, h, y=0, seed=1):
-    """Domed bun with sesame, flat side at y."""
-    dome = smooth([(-w, y - 2), (-w * 0.93, y - h * 0.55), (-w * 0.55, y - h * 0.92), (0, y - h), (w * 0.55, y - h * 0.92),
-                   (w * 0.93, y - h * 0.55), (w, y - 2), (w * 0.88, y + 3), (0, y + 4), (-w * 0.88, y + 3)])
-    c.line(dome, 2.6, (138, 70, 20), True)
-    with c.clip(dome, (194, 108, 34)) as k:
-        k.poly([(x - 2, p - h * 0.14) for x, p in dome], (232, 152, 60))
-        k.soft(-w * 0.3, y - h * 0.72, w * 0.7, h * 0.4, 220, (252, 200, 112))
-        k.curve([(-w * 0.8, y - h * 0.42), (-w * 0.6, y - h * 0.72), (-w * 0.3, y - h * 0.88)], h * 0.08, (255, 230, 170))
-        for i, (a, b, r) in enumerate(((-0.45, 0.58, 30), (-0.12, 0.78, -20), (0.22, 0.62, 15), (0.5, 0.72, 50), (-0.68, 0.3, 60),
-                                       (-0.18, 0.4, -40), (0.12, 0.3, 70), (0.5, 0.38, -30), (0.75, 0.42, 40), (0.05, 0.92, 5))):
-            k.ell(a * w + 0.6, y - b * h + 1.4, 3.4, 2.1, (178, 96, 30), r)
-            k.ell(a * w, y - b * h, 3.4, 2.1, (255, 244, 212), r)
+def bun_top(c, w, h, y=0):
+    """Flat, floury bun lid with sesame on the crown; flat side at y."""
+    edge, lo, base = (146, 92, 46), (184, 124, 70), (230, 186, 134)
+    dome = rough(smooth([(-w, y - h * 0.2), (-w * 0.95, y - h * 0.58), (-w * 0.62, y - h * 0.9), (0, y - h),
+                         (w * 0.62, y - h * 0.9), (w * 0.95, y - h * 0.58), (w, y - h * 0.2), (w * 0.86, y + 1),
+                         (0, y + 4), (-w * 0.86, y + 1)]), 0.3, 2)
+    c.solid(dome, base, lo, h * 0.24, edge)
+    with c.clip(dome, (0, 0, 0, 0)) as k:
+        k.soft(w * 0.05, y - h * 0.86, w * 0.7, h * 0.34, 210, (212, 146, 82))
+        k.tex((255, 240, 214), 9, 0.42, 0.75, 3, 200)
+        k.tex((196, 134, 76), 30, 0.62, 0.78, 6, 130)
+        k.soft(-w * 0.55, y - h * 0.56, w * 0.36, h * 0.24, 190, (255, 244, 222))
+        for p in ([(-0.86, 0.42), (-0.7, 0.5), (-0.62, 0.36), (-0.5, 0.42)], [(0.62, 0.62), (0.7, 0.4), (0.66, 0.2)], [(-0.2, 0.3), (-0.12, 0.12)]):
+            k.line([(a * w, y - b * h) for a, b in p], 0.7, (190, 134, 82))
+        rnd = random.Random(5)
+        for i in range(30):
+            a, d = rnd.uniform(0, math.tau), math.sqrt(rnd.random())
+            x, yy, r = w * 0.62 * d * math.cos(a), y - h * 0.79 + h * 0.19 * d * math.sin(a), rnd.uniform(0, 180)
+            k.ell(x + 0.5, yy + 0.8, 2.3, 1.4, (166, 98, 44), r)
+            k.ell(x, yy, 2.2, 1.35, (255, 236, 190), r)
 
 
-def i_bun(c, st, shadow=True):
-    if shadow:
-        c.soft(0, 32, 46, 9, 90)
-    low = smooth([(-42, 12), (0, 8), (42, 12), (43, 24), (34, 33), (0, 35), (-34, 33), (-43, 24)])
-    c.solid(low, (236, 164, 74), (196, 112, 36), 6, (138, 70, 20))
-    c.ell(0, 12, 41, 7, (176, 104, 40))
-    c.ell(0, 12, 38.5, 5.4, (255, 234, 186))
-    bun_top(c, 44, 44, 5)
+def bun_base(c, y, w, h):
+    low = smooth([(-w, y + 2), (0, y - 1), (w, y + 2), (w * 1.02, y + h * 0.5), (w * 0.82, y + h), (0, y + h + 1.5), (-w * 0.82, y + h), (-w * 1.02, y + h * 0.5)])
+    c.solid(low, (226, 180, 126), (170, 110, 58), 6, (140, 86, 42))
+    with c.clip(low, (0, 0, 0, 0)) as k:
+        k.tex((255, 240, 214), 12, 0.5, 0.8, 3, 160)
+
+
+def i_bun(c, st):
+    bun_base(c, 14, 42, 20)
+    c.ell(0, 14, 41, 7, (190, 124, 62))
+    c.ell(0, 14, 39, 5.6, (255, 240, 204))
+    bun_top(c, 45, 42, 7)
 
 
 def toast_pts(s=1.0):
@@ -677,16 +778,15 @@ def toast_pts(s=1.0):
                    (16 * s, -39 * s), (36 * s, -34 * s), (44 * s, -19 * s), (36 * s, -6 * s), (37 * s, 10 * s), (34 * s, 40 * s), (0, 42 * s)], n=6)
 
 
-def i_bread(c, st, shadow=True):
-    if shadow:
-        c.soft(3, 38, 42, 9, 80)
+def i_bread(c, st):
     crust = toast_pts()
     c.solid([(x + 3.5, y + 2.5) for x, y in crust], (156, 86, 32), (124, 62, 22), 1, (96, 48, 18))
     c.poly(crust, (190, 112, 44))
     face = [(x * 0.86, y * 0.86) for x, y in crust]
     with c.clip(face, (246, 206, 134)) as k:
         k.soft(6, 8, 42, 46, 210, (222, 152, 72))
-        k.soft(4, 6, 24, 26, 120, (198, 118, 48))
+        k.tex((190, 110, 42), 12, 0.46, 0.74, 5, 220)
+        k.tex((255, 236, 186), 30, 0.6, 0.76, 8, 200)
         rnd = random.Random(3)
         for _ in range(26):
             k.ell(rnd.uniform(-30, 30), rnd.uniform(-32, 34), rnd.uniform(1, 2.2), rnd.uniform(0.8, 1.6),
@@ -704,6 +804,7 @@ def pita_disc(c, x, y, rx, ry, seed, r=0):
     c.solid([(p[0], p[1] + 4) for p in s], (222, 176, 112), (194, 142, 78), 2, (156, 102, 50))
     with c.clip(s, (246, 214, 158)) as k:
         k.soft(-8, -7, rx * 0.8, ry * 0.7, 160, (255, 236, 196))
+        k.tex((216, 158, 92), 16, 0.52, 0.76, seed, 210)
         rnd = random.Random(seed)
         for _ in range(9):
             a, d = rnd.uniform(0, math.tau), rnd.uniform(0.2, 0.85)
@@ -713,9 +814,7 @@ def pita_disc(c, x, y, rx, ry, seed, r=0):
             k.ell(x, y, w * 0.6, w * 0.36, (170, 104, 50))
 
 
-def i_pita(c, st, shadow=True):
-    if shadow:
-        c.soft(2, 26, 46, 14)
+def i_pita(c, st):
     pita_disc(c, 0, 14, 44, 20, 7)
     pita_disc(c, 1, 3, 44, 21, 8)
     pita_disc(c, -1, -9, 44, 22, 9)
@@ -725,25 +824,25 @@ def leaf(c, x, y, s, r=0, flip=False, dark=False):
     c = c.at(x, y, s, r, flip)
     a, lo, hi, edge = ((92, 172, 62), (56, 130, 48), (160, 214, 92), (36, 94, 40)) if dark else \
         ((126, 198, 72), (78, 154, 54), (190, 232, 120), (48, 112, 42))
-    pts = []
+    pts, low = [], coarse(c)
     for i in range(130):
         t = i * math.tau / 130
-        k = 1 + 0.07 * math.sin(t * 13) + 0.03 * math.sin(t * 23 + 1)
+        k = 1 + (0.1 * math.sin(t * 9) if low else 0.07 * math.sin(t * 13) + 0.03 * math.sin(t * 23 + 1))
         ww = 34 - 9 * math.sin(t)
         pts.append((ww * k * math.cos(t), 42 * k * math.sin(t)))
-    c.line(pts, 2.6, edge, True)
+    c.line(pts, 1.3, edge, True)
     with c.clip(pts, lo) as k:
         k.poly([(p[0] * 0.9 - 1, p[1] * 0.92 - 2) for p in pts], a)
-        k.poly([(p[0] * 0.55 - 2, p[1] * 0.66 + 3) for p in pts], mix(a, hi, 0.65))
-        k.poly([(-5, 46), (-1.2, -28), (1.2, -28), (5, 46)], (236, 248, 200))
-        for yy, d in ((22, 20), (8, 22), (-6, 20), (-18, 14)):
+        if not low:
+            k.poly([(p[0] * 0.55 - 2, p[1] * 0.66 + 3) for p in pts], mix(a, hi, 0.65))
+        k.bump(16, 5, hi, mix(a, lo, 0.8), 0.8)
+        k.poly([(-4, 46), (-1.2, -28), (1.2, -28), (4, 46)], (236, 248, 200))
+        for yy, d in ((22, 24), (2, 24), (-16, 16)) if low else ((22, 20), (8, 22), (-6, 20), (-18, 14)):
             for sgn in (-1, 1):
-                k.curve([(0, yy), (sgn * d * 0.6, yy - 7), (sgn * d, yy - 15)], 2.2, (224, 244, 176))
+                k.curve([(0, yy), (sgn * d * 0.6, yy - 7), (sgn * d, yy - 15)], 4 if low else 2.2, hi if low else (224, 244, 176))
 
 
-def i_lettuce(c, st, shadow=True):
-    if shadow:
-        c.soft(2, 36, 36, 9, 70)
+def i_lettuce(c, st):
     leaf(c, -15, 1, 0.92, -24, dark=True)
     leaf(c, 15, 1, 0.92, 24, dark=True)
     leaf(c, 0, 3, 1.0, 2)
@@ -762,12 +861,10 @@ def tomato_slice(c, x, y, s, r=0, sy=1.0):
     c.ell(0, 0, 3.6, 3.6, (255, 190, 150))
 
 
-def i_tomato(c, st, shadow=True):
-    if shadow:
-        c.soft(0, 34, 44, 9)
+def i_tomato(c, st):
     body = smooth([(-8, -23), (8, -27), (26, -23), (36, -5), (31, 18), (12, 30), (-12, 30), (-30, 18), (-34, -5), (-25, -22)])
     k = c.at(-9, -3, 1.0)
-    k.line(body, 2.6, (140, 22, 22), True)
+    k.line(body, 1.3, (140, 22, 22), True)
     with k.clip(body, (184, 28, 28)) as q:
         q.poly([(x - 3, y - 6) for x, y in body], (230, 54, 42))
         q.soft(-14, -8, 18, 14, 150, (255, 130, 96))
@@ -781,14 +878,12 @@ def i_tomato(c, st, shadow=True):
     tomato_slice(c, 23, 17, 0.92, 10)
 
 
-def i_cheese(c, st, shadow=True):
-    if shadow:
-        c.soft(2, 30, 46, 9)
+def i_cheese(c, st):
     edge = (184, 116, 14)
     top = [(-45, 0), (24, -29), (45, -10)]
     front = [(-45, 0), (45, -10), (45, 22), (-45, 30)]
-    c.line(top, 2.6, edge, True)
-    c.line(front, 2.6, edge, True)
+    c.line(top, 1.3, edge, True)
+    c.line(front, 1.3, edge, True)
     c.poly(top, (255, 232, 118))
     c.line([(-34, -3), (22, -26)], 2.6, (255, 248, 190))
     with c.clip(front, (252, 200, 52)) as k:
@@ -804,7 +899,7 @@ def i_cheese(c, st, shadow=True):
 def lemon_slice(c, x, y, s, r=0, half=False):
     c = c.at(x, y, s, r)
     pts = ell(0, 0, 27) if not half else [(-27, 0)] + [(27 * math.cos(math.radians(a)), 27 * math.sin(math.radians(a))) for a in range(180, -1, -8)]
-    c.line(pts, 2.6, (190, 134, 10), True)
+    c.line(pts, 1.3, (190, 134, 10), True)
     with c.clip(pts, (255, 212, 40)) as k:
         k.ell(0, 0, 23.6, 23.6, (255, 250, 214))
         for i in range(8):
@@ -813,12 +908,10 @@ def lemon_slice(c, x, y, s, r=0, half=False):
             q.line([(-1.6, -9), (-3, -17)], 1.6, (255, 244, 160))
 
 
-def i_lemon(c, st, shadow=True):
-    if shadow:
-        c.soft(0, 31, 44, 9)
+def i_lemon(c, st):
     k = c.at(-6, -6, 1, -18)
     body = smooth([(-41, 0), (-34, -7), (-20, -23), (4, -27), (24, -18), (33, -6), (41, 0), (33, 7), (23, 19), (2, 27), (-21, 22), (-34, 8)])
-    k.line(body, 2.6, (190, 134, 10), True)
+    k.line(body, 1.3, (190, 134, 10), True)
     with k.clip(body, (240, 182, 20)) as q:
         dx, dy = k.screen(-3, -7)
         q.poly([(x + dx, y + dy) for x, y in body], (255, 222, 56))
@@ -834,21 +927,19 @@ def olive(c, x, y, s, r=0, hole=True, green=False):
     c = c.at(x, y, s, r)
     b = ell(0, 0, 19, 14.5)
     edge, lo, base, hi = ((76, 88, 20), (118, 134, 36), (164, 180, 62), (230, 236, 160)) if green else \
-        ((34, 14, 36), (58, 26, 62), (104, 52, 104), (206, 164, 204))
-    c.line(b, 2.8, edge, True)
+        ((26, 10, 24), (44, 16, 38), (88, 38, 72), (214, 170, 200))
+    c.line(b, 1.3, edge, True)
     with c.clip(b, lo) as k:
         dx, dy = c.screen(-3, -4)
         k.poly([(p[0] + dx, p[1] + dy) for p in b], base)
         hx, hy = c.screen(-6, -7)
         k.ell(hx, hy, 5.4, 2.6, hi, -r - 20)
-    if hole:
+    if hole and (green or not coarse(c)):
         c.ell(12.4, 0, 4.6, 6, edge)
         c.ell(12.9, 0.3, 3.2, 4.4, (232, 70, 44))
 
 
-def i_olives(c, st, shadow=True):
-    if shadow:
-        c.soft(0, 32, 42, 10, 70)
+def i_olives(c, st):
     c.curve([(-36, -30), (-8, -26), (16, -32), (38, -44)], 3.4, (112, 84, 40))
     for x, y, r in ((-24, -30, -160), (2, -28, -70), (22, -35, 5), (30, -30, 60)):
         k = c.at(x, y, 1, r)
@@ -863,7 +954,7 @@ def cube(c, x, y, s, r=0, cols=((255, 255, 252), (236, 236, 228), (206, 210, 206
     c = c.at(x, y, s, r)
     top, fr, sd = [(-20, -9), (2, -19), (21, -10), (0, 1)], [(-20, -9), (0, 1), (0, 22), (-20, 11)], [(0, 1), (21, -10), (21, 11), (0, 22)]
     for p in (top, fr, sd):
-        c.line(p, 2.8, edge, True)
+        c.line(p, 1.3, edge, True)
     for p, col in zip((top, fr, sd), cols):
         c.poly(p, col)
     if pits:
@@ -871,13 +962,11 @@ def cube(c, x, y, s, r=0, cols=((255, 255, 252), (236, 236, 228), (206, 210, 206
             c.ell(a, b, 1.5, 1.1, cols[2] if a < 0 or b < -4 else mix(cols[2], edge, 0.5))
 
 
-def i_feta(c, st, shadow=True):
-    if shadow:
-        c.soft(2, 28, 46, 12, 80)
+def i_feta(c, st):
     cube(c, -5, -5, 1.75, 0)
     cube(c, 26, 18, 0.72, 0)
     cube(c, -29, 24, 0.56, 0)
-    for x, y in ((4, 35), (-13, 35), (40, 34)):
+    for x, y in () if coarse(c) else ((4, 35), (-13, 35), (40, 34)):
         c.ell(x, y, 3, 2.2, (170, 178, 176))
         c.ell(x - 0.4, y - 0.6, 2.4, 1.7, WHITE)
     for x, y, r in ((-14, -23, 20), (4, -28, -30), (14, -18, 60), (-2, -17, 5)):
@@ -894,46 +983,32 @@ def cucumber(c, x, y, s, r=0, sy=1.0):
         k.ell(0, -5.4, 1.2, 2.2, (250, 255, 226))
 
 
-def i_tzatziki(c, st, shadow=True):
-    if shadow:
-        c.soft(0, 34, 42, 9)
-    blue, blo, edge = (62, 132, 196), (36, 92, 152), (24, 62, 108)
-    bowl = smooth([(-43, -8), (-38, 14), (-22, 32), (0, 35), (22, 32), (38, 14), (43, -8), (0, 4)])
-    c.line(bowl, 2.6, edge, True)
-    with c.clip(bowl, blue) as k:
-        k.soft(26, 24, 30, 28, 200, blo)
-        k.line([(x, 12 + (3 if i % 2 else -3)) for i, x in enumerate(range(-45, 50, 7))], 3, WHITE)
-        k.curve([(-37, 4), (-33, 16), (-24, 26)], 3, (150, 198, 234))
-    c.ell(0, -8, 45, 17, edge)
-    c.ell(0, -8, 43, 15, (126, 182, 226))
-    c.ell(0, -7, 38.5, 12, (214, 222, 210))
-    c.poly(wob(0, -9, 38, 13, 0.03, 12, 4), (252, 255, 246))
-    c.curve([(-24, -8), (-8, -15), (12, -13), (14, -6), (0, -4)], 3, (220, 232, 212))
+def i_tzatziki(c, st):
+    steel_cup(c, smooth([(-43, -8), (-38, 14), (-22, 32), (0, 35), (22, 32), (38, 14), (43, -8)], False))
+    c.ell(0, -8, 45, 17, (84, 88, 96))
+    c.ell(0, -8, 44, 16, (242, 244, 247))
+    c.ell(0, -7.4, 40.5, 13.4, (120, 124, 132))
+    c.solid(rough(ell(0, -8, 39, 12.8), 0.3, 4), (253, 254, 247), (212, 222, 208), 3)
+    c.curve([(-24, -8), (-8, -15), (12, -13), (14, -6), (0, -4)], 2.4, (214, 226, 206))
     for x, y, r in ((-26, -11, 20), (-14, -4, -30), (-4, -11, 60), (6, -8, 10), (-20, -16, 40), (4, -18, -10), (18, 0, 30)):
-        c.ell(x, y, 3.4, 1.4, (84, 152, 66), r)
+        c.ell(x, y, 3.4, 1.4, (74, 138, 58), r)
+    c.soft(20, -14, 16, 10, 90)
     cucumber(c, 20, -20, 1.12, 10)
 
 
-def i_cream(c, st, shadow=True):
-    """Jug of cream sauce."""
-    if shadow:
-        c.soft(0, 40, 36, 8)
-    edge, base, lo = (150, 68, 40), (222, 118, 74), (178, 80, 48)
-    for w, col in ((10.5, edge), (6.4, base)):
-        c.curve([(24, -14), (42, -14), (43, 8), (24, 20)], w, col)
-    jug = smooth([(-24, -28), (-26, -12), (-34, 8), (-32, 30), (-18, 41), (12, 41), (28, 30), (30, 8), (24, -12), (24, -28)])
-    c.line(jug, 2.6, edge, True)
-    with c.clip(jug, base) as k:
-        k.soft(24, 18, 24, 40, 220, lo)
-        k.curve([(-27, 4), (-28, 18), (-24, 30)], 4.4, (250, 176, 132))
-        k.poly(smooth([(-50, 14), (-20, 17), (10, 17), (50, 12), (50, 20), (10, 25), (-20, 25), (-50, 22)]), (255, 232, 196))
+def i_cream(c, st):
+    """Steel jug of cream sauce."""
+    c.curve([(24, -14), (42, -14), (43, 8), (24, 20)], 7.6, (72, 76, 84))
+    c.curve([(24, -14), (42, -14), (43, 8), (24, 20)], 5.4, (176, 181, 188))
+    c.curve([(24, -15), (41, -15), (42, 6)], 1.5, (250, 251, 253))
+    steel_cup(c, smooth([(-24, -28), (-26, -12), (-34, 8), (-32, 30), (-18, 41), (12, 41), (28, 30), (30, 8), (24, -12), (24, -28)]))
     rim = smooth([(-45, -31), (-24, -37), (0, -40), (22, -37), (27, -29), (20, -22), (0, -19), (-22, -21)])
-    c.line(rim, 2.8, edge, True)
-    c.poly(rim, (244, 156, 110))
-    c.poly([(x * 0.86 - 1, (y + 30) * 0.74 - 30) for x, y in rim], (255, 248, 222))
-    c.curve([(-22, -31), (-4, -34), (12, -32)], 2.4, WHITE)
-    drip = smooth([(-42, -31), (-34, -27), (-28, -22), (-28, -6), (-31, 1), (-35, -5), (-36, -20)])
-    c.solid(drip, (255, 248, 222), (238, 214, 168), 2.4, (206, 164, 112), 1.6)
+    c.line(rim, 1.8, (72, 76, 84), True)
+    c.poly(rim, (236, 239, 243))
+    c.solid([(x * 0.88 - 1, (y + 30) * 0.78 - 30) for x, y in rim], (255, 246, 216), (232, 210, 160), 3)
+    c.curve([(-22, -31), (-4, -34), (12, -32)], 2, WHITE)
+    c.solid(smooth([(-42, -31), (-34, -27), (-28, -22), (-28, -6), (-31, 1), (-35, -5), (-36, -20)]),
+            (255, 246, 216), (232, 206, 154), 3, (188, 152, 100))
 
 
 ING_ART = {
@@ -957,26 +1032,32 @@ def _burn(col, st):
 
 
 def t_ham(c, st, i):
-    s = rbox(-8, -7, 16, 14, 2.4)
-    c.soft(1, 2.4, 10, 9, 90)
-    c.solid(s, _burn((252, 156, 166), st), _burn((222, 104, 122), st), 2.4, _burn((178, 66, 84), st), 1.8)
-    c.line([(-4, -3.4), (3, -3.4)], 1.8, _burn((255, 212, 210), st))
+    s = rough(rbox(-8, -6.5, 16, 13, 2.4), 0.5, i)
+    c.soft(1, 2, 10, 9, 110)
+    c.solid(s, _burn((246, 164, 164), st), _burn((206, 96, 104), st), 3, _burn((160, 66, 70), st), 1)
+    c.line([(-5, -3.4), (2, -3.8)], 1.8, _burn((255, 218, 212), st))
+    if st != "raw":
+        c.line([(-6, 5.4), (5, 5)], 1.8, _burn((168, 76, 48), st))
 
 
 def t_pineapple(c, st, i):
     s = smooth([(-8, 5), (-5, -5), (0, -7), (5, -5), (8, 5), (0, 8)], n=5)
-    c.soft(1, 2.4, 10, 9, 90)
-    c.solid(s, _burn((255, 226, 62), st), _burn((240, 178, 24), st), 2.4, _burn((182, 118, 10), st), 1.8)
+    c.soft(1, 2, 10, 9, 110)
+    c.solid(s, _burn((255, 230, 92), st), _burn((228, 164, 26), st), 3, _burn((160, 100, 14), st), 1)
     for x in (-3, 0, 3):
-        c.line([(x * 0.6, -3.6), (x, 3.4)], 1.1, _burn((226, 160, 20), st))
+        c.line([(x * 0.6, -3.6), (x, 3.4)], 0.9, _burn((214, 150, 24), st))
+    c.line([(-4, -4), (-1, -5.4)], 1.3, _burn((255, 250, 200), st))
+    if st != "raw":
+        c.line([(-6, 5.6), (0, 7.2), (6, 5.6)], 1.5, _burn((176, 92, 28), st))
 
 
 def t_chicken(c, st, i):
-    s = wob(0, 0, 9, 6.8, 0.14, 8, i + 3)
-    c.soft(1, 2.4, 11, 9, 90)
-    c.solid(s, _burn((250, 206, 146), st), _burn((214, 144, 80), st), 2.6, _burn((132, 66, 28), st), 1.8)
-    c.line([(-5, 1), (4, -3)], 1.6, _burn((172, 88, 40), st))
-    c.line([(-2, 4), (6, 0)], 1.6, _burn((172, 88, 40), st))
+    s = rough(wob(0, 0, 10, 6.4, 0.16, 8, i + 3), 0.3, i)
+    c.soft(1, 2, 11, 9, 110)
+    c.solid(s, _burn((250, 226, 198), st), _burn((206, 150, 106), st), 3, _burn((140, 78, 42), st), 1)
+    c.line([(-6, 1), (4, -2)], 1, _burn((222, 172, 132), st))
+    c.line([(-3, 3.4), (6, 0.6)], 1, _burn((222, 172, 132), st))
+    c.line([(-5, -2.6), (1, -4)], 1.2, _burn((255, 248, 234), st))
 
 
 def t_prawns(c, st, i):
@@ -1006,281 +1087,413 @@ TOP_ART = {"ham": t_ham, "pineapple": t_pineapple, "chicken": t_chicken, "prawns
 SPOTS = [(a * 40 - 90, 27.5) for a in range(9)] + [(a * 90 - 60, 11) for a in range(4)]
 
 
-def pizza(c, toppings, st, cut=False, badge_r=0, shadow=True):
-    if shadow:
-        c.soft(2, 6, 49, 47, 90)
+def pizza(c, toppings, st, cut=False):
     gf = "gf_dough" in toppings
     crust, lo, hi, edge = pick(
-        st, ((250, 228, 184), (226, 190, 134), (255, 246, 220), (186, 140, 82)),
-        ((226, 156, 74), (180, 100, 36), (252, 204, 124), (126, 64, 20)), (CHAR, CHAR_LO, CHAR_HI, (14, 10, 10)))
+        st, ((250, 228, 184), (222, 184, 126), (255, 246, 220), (176, 130, 74)),
+        ((222, 150, 76), (150, 78, 28), (252, 206, 134), (84, 38, 12)), (CHAR, CHAR_LO, CHAR_HI, (12, 9, 9)))
     if gf and st == "raw":
-        crust, lo = (238, 208, 158), (208, 168, 110)
-    out = wob(0, 0, 46.5, 46, 0.014 if st == "raw" else 0.025, 18, 5)
-    c.solid(out, crust, lo, 4, edge)
+        crust, lo = (238, 208, 158), (204, 162, 104)
+    raw = st == "raw"
+    out = rough(wob(0, 0, 46.3, 45.8, 0.012 if raw else 0.022, 18, 5), 0.12 if raw else 0.4, 3)
+    c.solid(out, crust, lo, 5, edge)
     rnd = random.Random(7)
-    if st == "cooked":
-        for i in range(17):
-            a = i * math.tau / 17 + rnd.uniform(-0.1, 0.1)
-            c.ell(41.5 * math.cos(a), 41 * math.sin(a), rnd.uniform(1.6, 4), rnd.uniform(1.2, 2.4),
-                  (156, 82, 28), math.degrees(a) + 90)
-    c.curve([(-41, -9), (-34, -25), (-18, -38)], 2.8, hi)
+    with c.clip(out, (0, 0, 0, 0)) as k:
+        if raw:
+            k.tex(lo, 26, 0.6, 0.8, 2, 120)
+        else:
+            k.tex(_burn((116, 54, 18), st), 11, 0.5, 0.74, 6, 235)     # uneven dark edge
+            k.tex(_burn((246, 200, 132), st), 24, 0.6, 0.8, 9, 170)
+            for i in range(9):
+                a = i * 0.7 + rnd.uniform(-0.2, 0.2)
+                k.ell(43.5 * math.cos(a), 43 * math.sin(a), rnd.uniform(2, 5), 1.6, _burn((84, 36, 14), st), math.degrees(a) + 90)
+    c.curve([(-41, -9), (-34, -25), (-18, -38)], 1.8, hi)
     kinds = [t for t in dict.fromkeys(toppings) if t not in DOUGHS and t in ING_ART]
-    sauce = _burn((206, 58, 34), st)
-    area = wob(0, 0, 38, 37.5, 0.02, 15, 8)
-    c.poly([(x * 1.02, y * 1.02) for x, y in area], mix(sauce, INK, 0.35))
+    sauce = _burn((196, 48, 26), st)
+    area = rough(wob(0, 0, 39.5, 39, 0.025, 15, 8), 0.4, 6)
+
+    def blisters(k, n, r0=37):
+        for _ in range(n):
+            a, d, w = rnd.uniform(0, math.tau), r0 * math.sqrt(rnd.random()), rnd.uniform(1.2, 3.1)
+            x, y = d * math.cos(a), d * math.sin(a)
+            k.ell(x, y, w * 1.45, w * 1.2, _burn((214, 120, 38), st))
+            k.ell(x + 0.2, y + 0.2, w, w * 0.8, _burn((124, 52, 18), st))
+            k.ell(x - w * 0.3, y - w * 0.35, w * 0.35, w * 0.25, _burn((240, 170, 92), st))
     with c.clip(area, sauce) as k:
-        k.curve([(-24, 12), (-8, 22), (12, 20), (22, 6)], 3, mix(sauce, WHITE, 0.16) if st != "burnt" else sauce)
-        k.curve([(-22, -8), (-8, -18), (10, -16)], 3, mix(sauce, WHITE, 0.16) if st != "burnt" else sauce)
-        if "cheese" in kinds:
-            if st == "raw":
-                for i in range(120):
-                    a, d = rnd.uniform(0, math.tau), 36 * math.sqrt(rnd.random())
-                    q = k.at(d * math.cos(a), d * math.sin(a), 1, rnd.uniform(0, 180))
-                    q.line([(-4, 1), (4, 1)], 3.0, (214, 150, 40))
-                    q.line([(-4, 0), (4, 0)], 2.4, (255, 236, 146) if i % 3 else (255, 216, 96))
-            else:
-                k.poly(wob(0, 0, 35.5, 35, 0.05, 20, 12), _burn((232, 150, 40), st))
-                k.poly(wob(-0.6, -1.2, 34.5, 34, 0.05, 20, 12), _burn((255, 212, 98), st))
-                for i in range(26):
-                    a, d = rnd.uniform(0, math.tau), 33 * math.sqrt(rnd.random())
-                    x, y, w = d * math.cos(a), d * math.sin(a), rnd.uniform(2, 5.5)
-                    k.ell(x, y, w, w * 0.8, _burn((255, 236, 156), st) if i % 3 else _burn((226, 140, 44), st))
-                for x, y in ((-20, -4), (6, -22), (18, 12), (-6, 18), (-14, -20)):
-                    k.ell(x, y, 3, 2, _burn(sauce, st))
+        k.tex(mix(sauce, INK, 0.5), 14, 0.5, 0.8, 4, 170)
+        k.tex(_burn((236, 92, 52), st), 22, 0.58, 0.8, 5, 170)
+        if "cheese" in kinds and raw:
+            for i in range(120):
+                a, d = rnd.uniform(0, math.tau), 37 * math.sqrt(rnd.random())
+                q = k.at(d * math.cos(a), d * math.sin(a), 1, rnd.uniform(0, 180))
+                q.line([(-4, 0.9), (4, 0.9)], 2.4, (190, 120, 34))
+                q.line([(-4, 0), (4, 0)], 2.2, (255, 238, 164) if i % 3 else (255, 220, 116))
+        elif "cheese" in kinds:
+            k.tex(_burn((244, 158, 44), st), 11, 0.36, 0.48, 11, 255)
+            k.tex(_burn((255, 214, 104), st), 13, 0.45, 0.58, 12, 255)
+            k.tex(_burn((255, 242, 190), st), 15, 0.60, 0.74, 13, 235)
+            k.tex(_burn((198, 84, 22), st), 17, 0.55, 0.70, 14, 235)
+            blisters(k, 34)
     tops = [t for t in kinds if t != "cheese"]
     if tops:
-        spots = SPOTS if len(tops) > 1 else [(a * 60 - 80, 26) for a in range(6)] + [(100, 9), (-80, 8)]
+        spots = SPOTS if len(tops) > 1 else [(a * 45 - 80, 28) for a in range(8)] + [(a * 90 - 40, 12) for a in range(4)]
         for i, (a, d) in enumerate(spots):
             x, y = d * math.cos(math.radians(a)), d * math.sin(math.radians(a))
             t = tops[i % len(tops)]
             if len(tops) == 2 and t == "lemon" and i % 4 == 1:
                 t = tops[0]             # mostly prawns, a few lemon slices
-            big = 0.98 if len(tops) > 1 else 1.12
-            TOP_ART.get(t, t_other(t))(c.at(x, y, big, (i * 67) % 70 - 35), st, i)
-    if "chicken" in kinds and st != "raw":
+            TOP_ART.get(t, t_other(t))(c.at(x, y, 1.0 if t == "chicken" else 0.96, (i * 67) % 70 - 35), st, i)
+    if not raw:
         with c.clip(area, (0, 0, 0, 0)) as k:
-            zig = [(-37 + i * 12.4, (-1) ** i * 31) for i in range(7)]
-            k.line(smooth(zig, False, 8), 3.0, _burn((110, 32, 16), st))
-            k.line([(x - 0.5, y - 0.7) for x, y in smooth(zig, False, 8)], 0.9, _burn((206, 104, 58), st))
-    if st == "cooked" and ("prawns" in kinds or cut):
-        for i in range(11):
-            a, d = rnd.uniform(0, math.tau), 34 * math.sqrt(rnd.random())
-            c.at(d * math.cos(a), d * math.sin(a), 1, rnd.uniform(0, 180)).ell(0, 0, 2.6, 1.4, (72, 142, 52))
-    if st == "burnt":
-        with c.clip(out, (20, 14, 12, 70)) as k:
-            cracks(k, 21, 38, 8)
+            if tops and "cheese" in kinds:
+                blisters(k, 7, 33)
+            if "chicken" in kinds:      # BBQ sauce squeezed across in streaks
+                for i in range(6):
+                    y, x = -31 + i * 12.4, -44 + i * 5 % 9
+                    while x < 40:
+                        ln = rnd.uniform(12, 26)
+                        pts = rough([(x + j * ln / 6, y - (x + j * ln / 6) * 0.3 + rnd.uniform(-0.7, 0.7)) for j in range(7)], 0.4, i)
+                        w = rnd.uniform(1.3, 2.9)
+                        k.line(pts, w + 0.9, _burn((150, 62, 18), st))
+                        k.line(pts, w, _burn((92, 28, 10), st))
+                        k.line([(q - 0.3, r - w * 0.28) for q, r in pts[1:4]], 0.8, _burn((250, 188, 130), st))
+                        x += ln + rnd.uniform(1, 7)
+            if st == "cooked" and ("prawns" in kinds or cut):
+                for i in range(12):     # chopped green capsicum
+                    a, d = rnd.uniform(0, math.tau), 34 * math.sqrt(rnd.random())
+                    q = k.at(d * math.cos(a), d * math.sin(a), 1, rnd.uniform(0, 180))
+                    q.poly(rbox(-2.4, -1.5, 4.8, 3, 1), (38, 96, 30))
+                    q.poly(rbox(-2.2, -1.5, 4, 2, 0.9), (112, 184, 62))
+            if st == "burnt":
+                cracks(k, 21, 38, 8)
     if cut:
         for a in (22, 67, 112, 157):
             x, y = 45 * math.cos(math.radians(a)), 45 * math.sin(math.radians(a))
-            c.line([(-x, -y), (x, y)], 0.9, (150, 80, 30, 190))
-    if gf and badge_r:
-        badge(c, 48 - badge_r, 48 - badge_r, badge_r)
+            c.line([(-x, -y), (x, y)], 0.7, (92, 40, 12, 170))
+
+
+# ================================================================ steel and bowls
+def oval(rx, ry, cy=0, pw=1.0, n=72):
+    """Ellipse, squarer when pw < 1."""
+    out = []
+    for i in range(n):
+        x, y = math.cos(i * math.tau / n), math.sin(i * math.tau / n)
+        out.append((math.copysign(abs(x) ** pw, x) * rx, cy + math.copysign(abs(y) ** pw, y) * ry))
+    return out
+
+
+def sheen(c, pts, cy, dark, light):
+    """Reflections sweeping round a steel surface."""
+    n = len(pts)
+    for i in range(n):
+        a = i * math.tau / n
+        v = (0.32 + 0.68 * max(0, math.cos(a + 2.2)) ** 5 + 0.5 * max(0, math.cos(a - 0.75)) ** 7
+             + 0.3 * max(0, math.cos(a + 0.6)) ** 16 - 0.22 * max(0, math.cos(a - 2.3)) ** 6)
+        c.poly([(0, cy), pts[i], pts[(i + 1) % n]], mix(dark, light, min(1, max(0, v))))
+
+
+def steel(c, rx, ry, cy=0, u=1.0, pw=1.0, lip=7.0):
+    """Shiny stainless platter with a rolled rim; u is the size of one detail unit."""
+    def ring(k, dy=0.0):
+        return oval(rx - k * u, ry - k * u * 0.86, cy + dy * u, pw)
+    c.poly(ring(0.4, 1.8), (58, 61, 68))
+    c.poly(ring(0), (92, 96, 104))
+    sheen(c, ring(0.8), cy, (128, 133, 142), (250, 251, 253))
+    c.line(ring(1.5), 0.9 * u, (246, 248, 250), True)
+    c.line(ring(2.6), 0.7 * u, (112, 117, 126), True)
+    c.poly(ring(lip), (88, 92, 101))
+    c.poly(ring(lip + 0.5, 1.0), (232, 235, 239))
+    well = ring(lip + 1.3, 0.3)
+    c.poly(well, (160, 165, 173))
+    with c.clip(well, (160, 165, 173)) as k:
+        sheen(k, ring(lip + 1.3, 0.3), cy, (138, 143, 152), (214, 218, 224))
+        k.soft(0, cy, rx * 0.7, ry * 0.62, 190, (170, 175, 183))
+        k.line(ring(lip + 2.2, 1.4), 1.5 * u, (104, 109, 118, 120), True)
+
+
+def steel_cup(c, body):
+    """Side of a small steel bowl or jug."""
+    c.line(body, 1.5, (72, 76, 84), True)
+    with c.clip(body, (158, 163, 171)) as k:
+        for x, w, col in ((-34, 7, (96, 101, 110)), (-22, 5, (250, 251, 253)), (-8, 9, (196, 201, 208)), (12, 7, (118, 123, 132)),
+                          (24, 4, (226, 230, 235)), (36, 6, (92, 97, 106))):
+            k.soft(x, 12, w * 1.7, 60, 230, col)
+        k.line([(-50, 6), (50, 6)], 0.9, (112, 117, 126, 130))
+
+
+def newsprint(c, x, y, w, h, r, seed=1):
+    """Sheet of printed paper under a burger or sandwich."""
+    c = c.at(x, y, 1, r)
+    c.soft(1, 2, w * 0.56, h * 0.62, 90)
+    sheet = [(-w / 2, -h / 2 + 1), (w / 2 - 1, -h / 2), (w / 2, h / 2 - 1), (-w / 2 + 1.5, h / 2)]
+    c.line(sheet, 0.8, (158, 154, 146), True)
+    rnd = random.Random(seed)
+    with c.clip(sheet, (246, 243, 234)) as k:
+        yy = -h / 2 + 3
+        while yy < h / 2:
+            big = rnd.random() < 0.16
+            xx = -w / 2 + 2
+            while xx < w / 2:
+                ln = rnd.uniform(2, 6) * (1.6 if big else 1)
+                k.line([(xx, yy), (min(xx + ln, w / 2 - 2), yy)], 2 if big else 0.9, (64, 62, 62) if big else (134, 131, 128))
+                xx += ln + 2.2
+            yy += 4 if big else 2.7
+
+
+def bowl(c, inside):
+    """White round bowl; the opening is centred on (0, -4)."""
+    body = smooth([(-48, -4), (-44, 14), (-30, 33), (-15, 40), (15, 40), (30, 33), (44, 14), (48, -4)], False)
+    c.line(body, 1.3, (140, 134, 128), True)
+    with c.clip(body, (250, 250, 248)) as k:
+        k.soft(30, 24, 40, 34, 210, (176, 170, 162))
+        k.soft(0, 42, 44, 12, 170, (186, 180, 172))
+        k.curve([(-42, 6), (-37, 18), (-28, 28)], 2.4, WHITE)
+    c.ell(0, -4, 48.6, 29, (140, 134, 128))
+    c.ell(0, -4, 48, 28.4, WHITE)
+    c.ell(0, -3, 44, 25, (184, 178, 170))
+    c.ell(0, -1.8, 43.4, 24.4, inside)
 
 
 # ====================================================================== dishes
-def plate(c, rx=48, ry=38, cy=8, rim=(66, 132, 190)):
-    c.soft(1, cy + 6, rx + 1, ry, 110)
-    c.ell(0, cy + 1.6, rx, ry, (164, 166, 172))
-    c.ell(0, cy, rx, ry, (252, 251, 247))
-    c.line(ell(0, cy, rx * 0.93, ry * 0.92), 1.6, rim, True)
-    c.ell(0, cy + 0.6, rx * 0.77, ry * 0.75, (214, 214, 214))
-    c.ell(0, cy + 1.6, rx * 0.755, ry * 0.73, (244, 243, 238))
+def wedge(c, x, y, s, r=0):
+    """Fat lemon wedge lying on its side."""
+    c = c.at(x, y, s, r)
+    c.soft(2, 13, 28, 13, 130)
+    rind = smooth([(-30, -8), (-22, 8), (-6, 18), (10, 17), (24, 6), (31, -10), (16, -8), (0, -6), (-16, -7)])
+    c.solid(rind, (250, 208, 40), (206, 146, 10), 5, (150, 100, 8))
+    face = smooth([(-29, -9), (-14, -13), (2, -14), (18, -13), (30, -11), (20, 3), (6, 10), (-6, 10), (-19, 3)])
+    c.poly(face, (255, 252, 226))
+    pulp = [(p * 0.8 + 0.2, (q + 4) * 0.72 - 3.6) for p, q in face]
+    with c.clip(pulp, (255, 230, 96)) as k:
+        k.tex((255, 250, 190), 20, 0.5, 0.7, 3, 220)
+        for p in (-14, -5, 5, 14):
+            k.line([(p * 0.5, 9), (p * 1.5, -14)], 1, (255, 250, 214))
+    c.line([(-14, -8.6), (-3, -9.8)], 1.8, WHITE)
+
+
+def onion(c, x, y, s, r=0):
+    """Sliver of red onion."""
+    c = c.at(x, y, s, r)
+    pts = [(-12, 4), (-7, -3), (0, -5.4), (7, -3), (12, 4)]
+    c.curve(pts, 5, (112, 34, 92))
+    c.curve([(p * 0.96, q + 1) for p, q in pts], 3.2, (244, 224, 240))
+    c.curve([(p, q - 1) for p, q in pts], 1.5, (170, 64, 140))
+
+
+def iceberg(c, x, y, s, r, seed):
+    """Torn, crinkled piece of iceberg lettuce."""
+    c = c.at(x, y, s, r)
+    pts = rough(wob(0, 0, 17, 13, 0.16, 11, seed), 0.7, seed)
+    c.soft(1, 4, 19, 15, 110, (30, 50, 14))
+    c.solid(pts, (212, 230, 138), (138, 178, 66), 5, (92, 136, 44))
+    with c.clip(pts, (0, 0, 0, 0)) as k:
+        k.tex((246, 250, 214), 12, 0.46, 0.7, seed % 3 + 1, 240)
+        k.tex((120, 172, 52), 16, 0.6, 0.76, seed % 3 + 4, 210)
+        for p in ([(-15, 6), (-4, 1), (10, -6)], [(-6, 2), (-2, -9)], [(3, -2), (10, 6)]):
+            k.curve(p, 1.4, (250, 253, 228))
+
+
+def tomato_wedge(c, x, y, s, r=0):
+    c = c.at(x, y, s, r)
+    pts = [(-18, -2)] + [(18 * math.cos(math.radians(a)), 14 * math.sin(math.radians(a))) for a in range(180, -1, -15)] + [(0, -5)]
+    c.soft(1, 9, 20, 13, 120)
+    c.solid(pts, (226, 44, 32), (160, 18, 18), 5, (120, 14, 14))
+    c.poly(smooth([(-15, -1), (0, -4), (15, -1), (8, 4), (-8, 4)]), (252, 124, 92))
+    for p in (-7, 0, 7):
+        c.ell(p, 1, 1.8, 1.2, (255, 214, 130))
+    c.curve([(-13, 6), (-7, 10), (0, 11)], 1.6, (255, 188, 168))
 
 
 def d_fish_chips(c, gf, px):
-    plate(c, 49, 38, 10)
-    c.soft(0, 26, 40, 14, 90)
-    i_chips(c.at(-7, -10, 0.78), "cooked", False)
-    c.soft(6, 27, 42, 13, 110)
-    i_fish(c.at(1, 15, 0.98, 2), "cooked", False)
-    c.soft(33, -4, 14, 12, 90)
-    lemon_slice(c, 32, -11, 0.62, 40, True)
-    c.solid(ell(33, 34, 10, 7), (250, 250, 246), (200, 204, 210), 2, (130, 140, 154), 1.6)
-    c.ell(33, 32, 7.6, 4, (240, 236, 196))
+    steel(c, 49.4, 38, 6)
+    c.soft(0, 5, 42, 13, 130)
+    fillet(c.at(0, -11, 0.99, 2), "cooked")
+    c.soft(-3, 24, 38, 13, 150)
+    pile(c.at(-4, 0), 27, 43, 6, 34, 36, 6.0, "cooked", 5)
+    wedge(c, 29, 9, 0.64, -16)
 
 
-def frill_strip(c, x0, x1, y, h, col, edge, waves=7):
-    top = [(x0, y - h), (x1, y - h)]
-    n = 60
-    low = [(x1 + (x0 - x1) * i / n, y + h * 0.7 * math.sin(i / n * waves * math.tau) + (2 if i % 2 else 2)) for i in range(n + 1)]
-    pts = top + low
-    c.line(pts, 2.2, edge, True)
-    c.poly(pts, col)
+def salad_side(c):
+    """Little pile of green salad on a platter."""
+    for x, y, s, r, seed in ((-7, -3, 0.62, 20, 1), (6, -4, 0.62, -30, 2), (0, 5, 0.66, 5, 3)):
+        iceberg(c, x, y, s, r, seed)
+    leaf(c, -10, 5, 0.26, -60, dark=True)
+    onion(c, 3, -5, 0.6, 20)
+    tomato_wedge(c, 5, 6, 0.42, -10)
+
+
+def ruffle(c, x0, x1, y, h, seed=1):
+    """Leafy lettuce edge hanging out of a bun or sandwich."""
+    n = 64
+    low = [(x1 + (x0 - x1) * i / n, y + h * (0.62 + 0.3 * math.sin(i * 0.62 + seed) + 0.16 * math.sin(i * 1.7)
+                                             + 0.35 * math.sin(i / n * math.pi))) for i in range(n + 1)]
+    pts = [(x0 + 3, y - h * 0.4), (x1 - 3, y - h * 0.4)] + low
+    c.line(pts, 1.2, (34, 84, 24), True)
+    with c.clip(pts, (104, 176, 50)) as k:
+        k.tex((58, 126, 32), 13, 0.46, 0.68, seed, 230)
+        k.tex((186, 224, 108), 18, 0.56, 0.74, seed + 3, 230)
+        for i in range(4, n, 8):
+            k.line([(low[i][0] * 0.9, y - h * 0.4), (low[i][0], low[i][1] - 1)], 1.1, (206, 234, 142))
+        k.line([(p, q - 0.6) for p, q in low], 1.1, (150, 206, 80))
 
 
 def d_burger(c, gf, px):
-    plate(c, 49, 22, 26)
-    c.soft(0, 36, 40, 9, 130)
-    low = smooth([(-36, 18), (36, 18), (38, 26), (30, 35), (0, 37), (-30, 35), (-38, 26)])
-    c.solid(low, (238, 166, 76), (196, 112, 36), 6, (138, 70, 20))
-    patty = rbox(-41, 4, 82, 17, 8)
-    c.line(patty, 2.4, (48, 22, 12), True)
-    with c.clip(patty, (112, 58, 32)) as k:
-        k.poly([(-50, 14), (50, 14), (50, 30), (-50, 30)], (76, 38, 22))
-        k.line([(-36, 7.5), (32, 7.5)], 2.6, (158, 94, 56))
-        rnd = random.Random(3)
-        for _ in range(20):
-            k.ell(rnd.uniform(-38, 38), rnd.uniform(6, 20), 1.8, 1.2, (66, 32, 18))
-    ch = [(-42, -1), (42, -1), (40, 5), (28, 6), (20, 17), (12, 6), (-6, 6), (-15, 13), (-24, 6), (-40, 6)]
-    c.solid(ch, (255, 206, 58), (240, 168, 28), 2, (190, 116, 14), 2)
-    c.line([(-38, 0.6), (36, 0.6)], 1.6, (255, 240, 158))
-    frill_strip(c, -43, 43, -4, 5, (124, 196, 70), (46, 112, 42))
-    c.line([(-40, -7), (40, -7)], 2.6, (186, 230, 116))
-    bun_top(c, 41, 36, -10)
+    steel(c, 49.4, 28, 20)
+    newsprint(c, 0, 24, 84, 32, -6)
+    c = c.at(0, 3, 0.91)
+    c.soft(0, 36, 38, 8, 160)
+    bun_base(c, 23, 33, 13)
+    ruffle(c, -43, 43, 17, 12)
+    patty = rough(rbox(-39, 6, 78, 14, 6), 0.5, 3)
+    c.line(patty, 1.4, (32, 12, 6), True)
+    with c.clip(patty, (104, 54, 30)) as k:
+        k.poly([(-50, 14), (50, 14), (50, 30), (-50, 30)], (74, 34, 18))
+        k.bump(28, 4, (170, 100, 58), (38, 16, 8), 0.8)
+        k.line([(-34, 9), (-22, 8.6)], 1.4, (240, 190, 140))
+    c.solid([(-40, 1), (40, 1), (39, 7), (27, 8), (19, 18), (12, 8), (-7, 8), (-15, 14), (-24, 8), (-38, 7)],
+            (255, 206, 72), (232, 156, 26), 3, (170, 100, 12), 1)
+    c.line([(-34, 3), (24, 3)], 1.2, (255, 244, 180))
+    for x in (-21, 11):
+        c.solid(rbox(x - 15, -5, 30, 6.4, 3), (218, 46, 36), (156, 20, 20), 2, (116, 14, 14), 1)
+        c.line([(x - 10, -2.8), (x + 6, -2.8)], 1.2, (255, 150, 124))
+    onion(c, -4, 0, 0.7, 6)
+    onion(c, 30, -1, 0.6, -4)
+    c.soft(0, -4, 42, 5, 120)
+    bun_top(c, 43, 35, -6)
+    skewer(c, 3, -34, 15)
+
+
+def skewer(c, x, y, h):
+    c.ell(x, y, 2.6, 1.2, (122, 74, 32))
+    c.line([(x, y), (x + 1, y - h)], 3.2, (134, 92, 44))
+    c.line([(x - 0.3, y), (x + 0.7, y - h)], 2.2, (244, 218, 164))
 
 
 def d_souvlaki(c, gf, px):
-    plate(c, 49, 36, 11)
-    c.soft(4, 26, 38, 14, 120)
+    steel(c, 49.4, 37, 8)
+    c.soft(3, 26, 38, 13, 140)
     c = c.at(-1, 1, 0.98, 28)
-    # fillings poking out of the top
-    leaf(c, -12, -26, 0.44, -22)
+    leaf(c, -13, -26, 0.44, -22)
     leaf(c, 14, -27, 0.44, 24)
+    onion(c, -20, -24, 0.7, -60)
     lamb_cube(c, -14, -21, 18, "cooked", 3, 10)
     lamb_cube(c, 0, -29, 20, "cooked", 5, -10)
     lamb_cube(c, 15, -20, 18, "cooked", 8, 24)
     tomato_slice(c, -7, -16, 0.36)
     tomato_slice(c, 10, -14, 0.38, 30)
-    # pita cone
     cone = smooth([(-29, -16), (-12, -8), (10, -8), (29, -17), (25, 6), (14, 34), (4, 43), (-6, 42), (-15, 32), (-26, 4)])
-    c.line(cone, 2.6, (150, 94, 42), True)
-    with c.clip(cone, (246, 212, 152)) as k:
-        k.soft(20, 14, 22, 40, 170, (212, 156, 88))
-        k.soft(-14, 2, 12, 18, 180, (255, 238, 200))
-        for x, y in ((-14, -2), (6, 0), (18, -6), (-6, 10), (-20, 4), (12, 10)):
-            k.ell(x, y, 4, 2.4, (206, 142, 74), 20)
-            k.ell(x, y, 2.4, 1.3, (166, 100, 46), 20)
+    c.solid(cone, (242, 208, 150), (184, 126, 68), 7, (130, 78, 34))
+    with c.clip(cone, (0, 0, 0, 0)) as k:
+        k.tex((184, 112, 50), 14, 0.55, 0.74, 3, 230)
+        k.tex((112, 58, 24), 16, 0.68, 0.8, 3, 220)
+        k.soft(-13, 2, 9, 16, 150, (255, 242, 212))
     sauce = smooth([(-22, -15), (-8, -19), (4, -15), (16, -19), (24, -14), (15, -8), (13, 1), (9, -5), (-2, -6), (-6, 4), (-10, -6), (-18, -9)])
-    c.solid(sauce, (253, 254, 248), (214, 224, 212), 2, (150, 164, 146), 1.6)
+    c.solid(sauce, (254, 254, 248), (212, 218, 204), 3, (150, 156, 138), 1)
     for x, y in ((-14, -13), (0, -11), (14, -13)):
-        c.ell(x, y, 2, 1, (92, 156, 70), 30)
-    # paper with a Greek-blue band
+        c.ell(x, y, 2, 1, (82, 146, 60), 30)
     paper = smooth([(-24, 14), (-8, 20), (12, 14), (24, 9), (15, 35), (5, 46), (-7, 45), (-17, 33)], n=6)
-    c.line(paper, 2.2, (110, 134, 164), True)
-    with c.clip(paper, WHITE) as k:
-        for i in range(-4, 9):
-            k.line([(i * 9 - 30, 5), (i * 9 - 4, 55)], 3.2, (74, 146, 208))
-        k.soft(18, 32, 14, 26, 110, (60, 80, 110))
-
-
-def bowl(c, col, lo, edge, inside):
-    c.soft(0, 37, 42, 9, 120)
-    b = smooth([(-48, -2), (-43, 16), (-28, 35), (-14, 42), (14, 42), (28, 35), (43, 16), (48, -2)], False)
-    c.line(b, 2.4, edge, True)
-    with c.clip(b, col) as k:
-        k.soft(26, 28, 34, 26, 200, lo)
-        k.curve([(-41, 8), (-36, 20), (-26, 30)], 3, WHITE)
-    c.ell(0, -2, 49, 23, edge)
-    c.ell(0, -2, 47, 21, mix(col, WHITE, 0.5))
-    c.ell(0, -1, 43, 18, inside)
+    c.line(paper, 1.2, (134, 130, 122), True)
+    with c.clip(paper, (246, 243, 234)) as k:
+        newsprint(k, 0, 30, 70, 50, -14, 4)
+        k.soft(18, 32, 13, 26, 130, (90, 84, 78))
+        k.line([(-13, 18), (-6, 44)], 1.2, WHITE)
 
 
 def d_greek_salad(c, gf, px):
-    c = c.at(0, 2, 0.92)
-    bowl(c, (74, 142, 200), (38, 92, 152), (26, 64, 110), (40, 92, 44))
-    for x, y, r, s in ((-30, -8, -62, .46), (30, -8, 62, .46), (-17, -20, -26, .48), (17, -20, 26, .48), (0, -24, 0, .48),
-                       (-28, 6, -100, .4), (28, 6, 100, .4), (0, 4, 180, .42), (0, -8, 20, .46)):
-        leaf(c, x, y, s, r, dark=int(abs(x)) % 2 == 0)
-    for x, y, r in ((-31, -8, 0), (27, 4, 0), (3, -31, 0)):
-        c.soft(x, y + 3, 12, 9, 80)
-        cucumber(c, x, y, 0.74, r, 0.8)
-    for x, y, r in ((-16, 5, 20), (27, -14, 200), (-14, -22, 150), (9, 9, -15)):
-        k = c.at(x, y, 0.62, r)
-        w = [(-18, 0)] + [(18 * math.cos(math.radians(a)), 18 * math.sin(math.radians(a))) for a in range(180, -1, -15)]
-        k.soft(1, 9, 20, 14, 90)
-        k.solid(w, (232, 54, 42), (186, 30, 30), 3, (140, 22, 22), 3)
-        k.line([(-13, 2.5), (13, 2.5)], 5, (255, 142, 108))
-    c.soft(0, -4, 22, 12, 90)
-    cube(c, -5, -11, 0.72)
-    cube(c, 13, -6, 0.56)
-    cube(c, -19, -6, 0.4)
-    for x, y, r in ((17, -24, 10), (-29, 2, 200), (-1, 7, -10), (33, -4, 60)):
-        olive(c, x, y, 0.42, r, px > 80)
-    if px > 80:
-        c.curve([(-10, -27), (-1, -20), (12, -21)], 2.2, (176, 66, 128))
-        c.curve([(18, 10), (27, 10), (34, 3)], 2.2, (176, 66, 128))
+    c = c.at(0, 0, 0.98)
+    bowl(c, (74, 104, 40))
+    for i, (x, y, r, s) in enumerate(((-29, -6, 10, .92), (-17, -19, -30, .92), (3, -23, 15, .92), (21, -18, 40, .92), (31, -5, -10, .9),
+                                      (-20, 9, -20, .92), (20, 10, 25, .92), (0, 13, 0, .92), (-4, -6, 60, .95), (13, -4, -40, .9))):
+        if i in (1, 4, 6):
+            leaf(c, x * 1.05, y - 2, 0.32, r * 2, dark=True)
+        iceberg(c, x, y, s, r, i + 2)
+    for x, y, r in ((-24, 2, 24), (25, -13, 200), (8, 11, -18), (-9, -19, 170)):
+        tomato_wedge(c, x, y, 0.62, r)
+    for x, y, s in ((-9, -8, .62), (9, -13, .56), (18, 0, .54), (-3, 6, .44), (-21, -12, .42), (31, 2, .36)):
+        c.soft(x, y + 5, 13 * s / .5, 8 * s / .5, 100)
+        cube(c, x, y, s, 0, edge=(172, 168, 154))
+    for x, y, r in ((21, 7, 10), (-31, -8, 200), (-14, 12, -10), (1, -24, 60), (3, -2, 20)):
+        olive(c, x, y, 0.42, r, False)
+    for x, y, r in ((-14, -1, -30), (14, -22, 20), (29, -6, 70), (-1, 15, 8)):
+        onion(c, x, y, 0.72, r)
 
 
 def d_steak_sanga(c, gf, px):
-    plate(c, 49, 22, 26)
-    c.soft(0, 37, 42, 9, 130)
+    steel(c, 49.4, 27, 21)
+    newsprint(c, 0, 24, 84, 32, 5, 2)
+    c = c.at(0, 4, 0.88)
+    c.soft(0, 38, 41, 8, 160)
+    edge = (92, 44, 14)
 
     def slab(y, top=True):
-        edge = (104, 52, 18)
-        side = rbox(-39, y, 78, 10, 3)
-        c.solid(side, (244, 208, 142), (222, 176, 104), 2, edge, 2.4)
-        c.line([(-38, y + 9), (38, y + 9)], 1.8, (180, 104, 42))
+        c.solid(rbox(-39, y, 78, 10, 3), (246, 214, 152), (212, 160, 92), 3, edge)
+        c.line([(-37, y + 9), (37, y + 9)], 1.6, (168, 94, 36))
         if top:
-            face = smooth([(-38, y + 2), (-31, y - 16), (-26, y - 19), (26, y - 19), (31, y - 16), (38, y + 2)], n=4)
-            c.line(face, 2.4, edge, True)
-            c.poly(face, (178, 102, 40))
-            inner = [(p[0] * 0.9, (p[1] - y + 8) * 0.8 + y - 8) for p in face]
-            with c.clip(inner, (240, 194, 118)) as k:
-                k.soft(4, y - 6, 34, 12, 220, (206, 132, 58))
+            face = smooth([(-39, y + 2), (-32, y - 16), (-27, y - 20), (27, y - 20), (32, y - 16), (39, y + 2)], n=4)
+            c.line(face, 1.3, edge, True)
+            with c.clip(face, (176, 100, 38)) as k:
+                inner = [(p[0] * 0.91, (p[1] - y + 8) * 0.84 + y - 8) for p in face]
+                k.poly(inner, (238, 190, 112))
+                k.tex((186, 108, 42), 12, 0.42, 0.7, 5, 230)
                 for x in (-22, -7, 8, 23):
-                    k.line([(x - 4, y + 4), (x + 1, y - 20)], 3.2, (158, 88, 36))
-                k.line([(-26, y - 15), (-6, y - 16)], 2, (255, 232, 176))
+                    k.line([(x - 5, y + 4), (x + 1, y - 21)], 3, (112, 54, 18))
+                k.tex((255, 234, 184), 26, 0.6, 0.78, 8, 200)
+                k.line([(-26, y - 16), (-8, y - 17)], 1.4, (255, 242, 206))
     slab(27, False)
-    st = rbox(-43, 12, 86, 15, 7)
-    c.line(st, 2.4, (56, 24, 14), True)
-    with c.clip(st, (132, 68, 42)) as k:
-        k.poly([(-50, 17), (50, 17), (50, 23), (-50, 23)], (206, 88, 82))
-        k.line([(-38, 14.4), (34, 14.4)], 2.2, (184, 116, 76))
-        k.poly([(-50, 23.6), (50, 23.6), (50, 30), (-50, 30)], (84, 40, 24))
+    st = rough(rbox(-44, 13, 88, 15, 7), 0.5, 5)
+    c.line(st, 1.4, (38, 14, 8), True)
+    with c.clip(st, (120, 60, 36)) as k:
+        k.poly([(-50, 18), (50, 18), (50, 23.4), (-50, 23.4)], (204, 82, 78))
+        k.poly([(-50, 23.4), (50, 23.4), (50, 30), (-50, 30)], (74, 34, 20))
+        k.bump(26, 6, (212, 130, 96), (62, 24, 14), 0.6)
+        k.line([(-36, 15.4), (-18, 15)], 1.4, (244, 196, 152))
     for x in (-25, 0, 25):
-        s = rbox(x - 15, 5, 30, 7, 3)
-        c.solid(s, (234, 56, 44), (190, 32, 30), 2, (140, 22, 22), 2)
-        c.line([(x - 9, 7.6), (x + 8, 7.6)], 1.8, (255, 150, 120))
-    frill_strip(c, -44, 44, 1, 5, (124, 196, 70), (46, 112, 42))
-    c.line([(-41, -2), (41, -2)], 2.4, (186, 230, 116))
+        c.solid(rbox(x - 15, 6, 30, 7, 3), (222, 48, 38), (160, 22, 22), 3, (118, 14, 14), 1)
+        c.line([(x - 9, 8.4), (x + 5, 8.4)], 1.4, (255, 158, 132))
+    ruffle(c, -45, 45, 0, 9, 2)
+    c.soft(0, -2, 40, 4, 110)
     slab(-13)
-    c.line([(0, -21), (0, -47)], 3.6, (120, 76, 34))
-    c.line([(0, -21), (0, -47)], 2, (240, 206, 146))
-    olive(c, 0, -37, 0.42, 0, False)
+    skewer(c, 0, -23, 24)
 
 
 def d_pasta(c, gf, px):
-    c = c.at(0, 1, 0.96)
-    bowl(c, (246, 242, 232), (196, 186, 172), (134, 116, 98), (232, 204, 150))
-    noodles(c, "cooked", 39, 21, 5, -7)
-    c.soft(2, -8, 24, 12, 60)
-    sauce = smooth([(-25, -10), (-18, -21), (0, -26), (18, -22), (26, -11), (20, -3), (13, 5), (6, -1), (-6, 1), (-12, 7), (-18, -2)])
-    c.solid(sauce, (255, 249, 228), (238, 218, 172), 3.4, (206, 170, 110), 1.8)
-    c.curve([(-15, -15), (-4, -21), (8, -20)], 2.4, WHITE)
-    for x, y, r in ((-10, -8, 30), (3, -14, -40), (13, -8, 10), (-3, -3, 80), (19, -15, 50), (-18, -13, 0)):
-        c.ell(x, y, 3.6, 1.8, (66, 142, 52), r)
-    for x, y, r in ((-4, -12, 20), (8, -5, -30), (13, -16, 70), (-14, -4, -60)):
-        k = c.at(x, y, 1, r)
-        k.line([(-5, 0), (5, 0)], 4, (206, 142, 34))
-        k.line([(-5, 0), (5, 0)], 2.4, (255, 214, 92))
-    # basil sprig
+    c = c.at(0, 0, 0.98)
+    bowl(c, (214, 176, 110))
+    noodles(c, "cooked", 39, 23, 5, -5)
+    c.soft(2, -6, 26, 14, 90)
+    sauce = smooth([(-27, -8), (-19, -20), (0, -25), (19, -21), (28, -9), (21, -1), (14, 8), (6, 1), (-6, 4), (-13, 11), (-19, 1)])
+    c.solid(sauce, (255, 246, 218), (230, 200, 140), 5, (190, 150, 90), 1)
+    with c.clip(sauce, (0, 0, 0, 0)) as k:
+        k.tex((240, 214, 156), 14, 0.55, 0.75, 4, 200)
+        k.curve([(-17, -13), (-6, -20), (6, -20)], 2, WHITE)
+        k.line([(12, -4), (18, -7)], 1.6, WHITE)
+        k.tex((70, 56, 40), 46, 0.72, 0.8, 9, 200)      # cracked pepper
+    for x, y, r in ((-12, -5, 20), (6, -2, -30), (14, -13, 70), (-15, -13, -60), (-2, -9, 10)):
+        q = c.at(x, y, 1, r)
+        q.line([(-5, 0.9), (5, 0.9)], 2.6, (180, 118, 34))
+        q.line([(-5, 0), (5, 0)], 2.4, (255, 222, 116))
+    for x, y, r in ((-10, -10, 30), (13, -7, 10), (-3, 0, 80), (20, -13, 50)):
+        c.ell(x, y, 2.8, 1.4, (66, 132, 46), r)
+    c.soft(0, -24, 14, 8, 100)
     for r in (-60, 50, -5):
-        k = c.at(0, -25, 0.9, r)
-        k.solid(smooth([(0, 2), (-7, -6), (0, -18), (7, -6)]), (92, 176, 66), (52, 128, 48), 2, (34, 92, 38), 1.8)
-        k.line([(0, 0), (0, -12)], 1.2, (170, 220, 120))
+        k = c.at(0, -23, 0.9, r)
+        k.solid(smooth([(0, 2), (-7, -6), (0, -18), (7, -6)]), (92, 168, 58), (40, 104, 36), 4, (28, 76, 28))
+        k.line([(0, 0), (0, -12)], 1, (186, 224, 130))
 
 
 def d_roast_chicken(c, gf, px):
-    c = c.at(0, 0, 0.95)
-    plate(c, 49, 36, 12)
-    for x, y, r in ((-32, 8, -70), (-29, 22, -115), (35, 15, 75), (-24, -6, -40)):
-        leaf(c, x, y, 0.4, r)
-    c.soft(0, 26, 42, 12, 110)
-    for i, (x, y, r) in enumerate(((34, 6, 60), (29, 0, 35), (36, 18, 80))):
-        stick(c, x, y, 26, 7, r, "cooked", i)
-    i_roast(c.at(-3, -5, 0.92), "cooked", False)
-    for i, (x, y, r) in enumerate(((-26, 30, 70), (-12, 32, 100), (3, 34, 82), (18, 31, 65), (29, 27, 110), (-3, 28, 60), (13, 27, 118))):
-        stick(c, x, y, 25, 7.4, r, "cooked", i)
+    steel(c, 49.4, 38, 6)
+    salad_side(c.at(-28, 6, 0.93))
+    c.soft(3, 27, 36, 11, 150)
+    pile(c.at(3, 0), 25, 42, 8, 34, 34, 5.8, "cooked", 8)
+    c.soft(3, 4, 34, 12, 170)
+    quarter(c.at(3, -10, 0.95))
 
 
 def d_pizza(rid):
     def fn(c, gf, px):
-        c.soft(2, 6, 50, 48, 100)
-        c.ell(0, 1.4, 49.4, 48.4, (146, 150, 158))
-        c.ell(0, 0, 49.4, 48.4, (226, 228, 232))
-        c.line(ell(0, 0, 48.6, 47.6), 1.2, WHITE, True)
-        r = max(12, min(19, 900 / px))
-        pizza(c.at(0, 0, 0.99), components_for(rid, gf), "cooked", True, r, False)
+        steel(c, 49.4, 48, 0, lip=4.6)
+        pizza(c.at(0, 0.4, 0.93), components_for(rid, gf), "cooked", True)
     return fn
 
 
@@ -1291,62 +1504,245 @@ DISH_ART = {
 }
 
 
+# =============================================================== tiny sprites
+# Hand-set pixels for the smallest icons: ingredients at 12 art pixels (order bubbles)
+# and dishes at 18, both counting the outline that is added afterwards.
+INKS = {
+    "k": (33, 19, 14), "w": (255, 254, 250), "W": (222, 217, 208), "g": (174, 168, 160),
+    "s": (238, 243, 247), "S": (172, 179, 188), "d": (110, 117, 127),
+    "x": (255, 240, 206), "X": (228, 190, 128), "b": (246, 208, 146), "B": (205, 150, 92),
+    "y": (252, 226, 142), "Y": (231, 178, 92), "o": (204, 124, 36), "O": (139, 79, 26),
+    "r": (222, 60, 40), "R": (150, 28, 24), "q": (252, 142, 104), "p": (248, 186, 192), "P": (214, 128, 146),
+    "h": (255, 214, 160), "m": (188, 104, 56), "n": (126, 62, 34), "N": (66, 32, 22),
+    "f": (252, 218, 190), "F": (222, 164, 136),
+    "l": (180, 206, 98), "e": (92, 148, 58), "E": (42, 84, 38),
+    "L": (255, 236, 110), "G": (236, 190, 56), "M": (190, 130, 24),
+    "u": (104, 56, 100), "U": (54, 28, 58), "v": (214, 166, 206),
+    "a": (74, 142, 224), "A": (32, 74, 140), "c": (170, 212, 244), "j": (112, 104, 102), "J": (62, 56, 58), "z": (236, 96, 40), "i": (34, 116, 60),
+}
+_FAN = "..y....Yo. .yYo.yoYo. ..yoyyoyo. yY.yoyYo.y YyYoyoyoyY .oyYyYyYo. yyyoyYoyyY oooyyYYooo ..yYooyYo."
+_STEAK = ".wwwwww... wrrrrrwww. wrqrrrrrww wrrrqrrxxw wrrrrrqrrw .wrqrrrrw. ..wrrrrw.. ...wwww..."
+_SKEWER = ".......pbb ......pPPb .....pPPPR ...pR.PRR. ..pPPRR... .pPPPR.... pRPPR..... PPRR...... bPR....... bb........"
+_CHOOK = "...fff..ww .fhhffffFw fhhffffF.. fhffFfffF. ffffFFffFw fffFffFFww FfffffFF.. .FFFFFF..."
+_DISC = "..XxxxxX.. .XxwxxxxX. XxwxxxxxxX xwxxxxXxxX xxxXxxxxxX xxxxxxxxxX xxxxxxXxxX XxxXxxxxXX .XxxxxxXX. ..XXXXXX.."
+TINY = {
+    "fish": "..AA...... .Aaaaa..Aa Aaaaaaa.aA akaccccaaA wwwwcccc.a .wwwwww..A ...ww.....",
+    "chips": _FAN,
+    "patty": "..qqrrrr.. .qrrprrrr. qrprrrprrr rrrrprrrpR RrrrrrrrRR RRRRRRRRRR .RRRRRRRR.",
+    "steak": _STEAK, "lamb": _SKEWER, "roast": _CHOOK,
+    "pasta": ".yYyoyYy.. .yYyoyYy.. ..YyoyY... ..yYoYy... ..AaaaA... ..AaaaA... ..yYoYy... ..YyoyY... .yYyoyYy.. .yYyoyYy..",
+    "dough": _DISC, "gf_dough": _DISC,
+    "prawns": "...qqqqq.. ..qrqqrqq. .qqrqqqkq. .rqq...qq. .qqr...... .rqq...... ..qqrq.... ...qqqqrr. .....qrrRr",
+    "chicken": "..mmm..... .mhnnn.... mhnnnnn... mhnnNnn... nnnNnnnN.. nnNnnnNN.. .nnnnNNx.. ..NNNN.xx. .......xxx ........x.",
+    "ham": "..wwwwww.. .wppppppw. wppPPppppw wpppppPPpw .wppppppww RwwwwwwwPR wPwppppppP wpwppppPPP wwwPPPPPP.",
+    "pineapple": "..e.ee.e.. ...eEe.e.. ..eEeEe... ...LLL.... ..LMLGM... .LMLGLMG.. .MLGLMGM.. .LGLMGMG.. .MLMGMGM.. ..GMGMG...",
+    "bun": "..xbxbbb.. .bxbbxbxb. bbbbxbbbbB bbbbbbbbBB OBBBBBBBBO wwwwwwwwww bbbbbbbbbB .BBBBBBBB.",
+    "bread": ".oooooooo. oYyyyyyyYo oyyyyyYyyo .oyyLLyyo. .oyyLLoYo. .oyYyyyyo. .oyyyyYyo. .oYyyyyYo. .oooooooo.",
+    "pita": "...bbbb... .bbbObbbb. bbObbbbObb bbbbbObbbB BBbbbbbbBB bbOOOOOObb BBbbbbbbBB bbOOOOOObb BBBbbbbBBB ..BBBBBB..",
+    "lettuce": "..ee.ee... .ellellee. elelxlelle ellexellee eelexlelle EllexellEe eeelxeleeE .EelxlleE. ..EexeEE.. ...Exx....",
+    "tomato": "...e.e.... ..eEEee... .rrrEErrr. rqqrrrrrrr rqrrrrrrrR rrrrrrrrrR rrrrrrrrRR .rrrrrrRR. ..RRRRRR..",
+    "cheese": ".......LL. .....LLLLL ...LLLLLLL .LLLLLLMMM LMMMMMMGGG GGGMMGGGGG GGGMMGGMMG GGGGGGGMMG GMGGGGGGGG MMMMMMMMMM",
+    "lemon": "...LLLLL.. ..LwLLLLL. .LwLLLLLLG LLwLLLLLGG LLLLLLLGGM GLLLLLGGG. .GGGGGGM.. ..MMMM....",
+    "olives": ".......E.. .uu..EE... uvuu.uuu.. uuuUuvuuU. uuUUuuuuU. .UUleeUUU. ..lLeeee.. ..eeeerE.. ..EeeeE...",
+    "feta": "....ww.... ..wwwwww.. wwwwwwwwww WwwwwwwwWg WWWwwwWggg WWgWWWgggg WWWWWWgWgg WWWgWWgggg .WWWWWggg. ...WWWg...",
+    "tzatziki": "......EEE. ..wwwElwE. .wwewElxE. wwwwwwEEEw dwwewwwwwd SsSSSSSSSd .SsSSSSdd. .SssSSSdd. ..SSSddd..",
+    "cream": "xx........ xxxxxxx... .sxxxxS.dd .xsSSSSS.d .xssSSdS.d .xsSSSdSd. SssSSSSdd. SssSSSSdd. SssSSSSdd. .SSSSSdd..",
+}
+TINY_COOKED = {
+    "fish": "...YYY.... .YyyYYYY.o YyyyyYYYoY YyYYYYoooY oYYYYoooYo .ooooooo.O",
+    "chips": _FAN,
+    "patty": "..mmnnnn.. .mnnNnnNn. mnnNnnNnnn nnNnnNnnNn nNnnNnnNnn NnnnnnnnnN NNNNNNNNNN .NNNNNNNN.",
+    "steak": ".BBBBBB... BnNnnNBBB. BNnnNnnnBB BnnNnnNxxB BnNnnNnnNB .BnnNnnNB. ..BnnNnB.. ...BBBB...",
+    "lamb": _SKEWER.translate(str.maketrans("pPRh", "mnNh")),
+    "roast": _CHOOK.translate(str.maketrans("fFhw", "omyw")),
+    "pasta": "...yyyy... .yyYYYyyY. yYyyyyYyyY yyYYYyyYyo YyYoYyYyYo yYyyyYyyoY YyYYYyyYoo .ooyyYooo. ...oooo...",
+}
+_BOWL = " .gwwwwwwwwwwwwg. .WwwwwwwwwwwWWg. ..WwwwwwwwWWWg.. ...WWwwwwWWgg... ....gggggggg...."
+SMALL = {
+    "fish_chips": "............o.oo ..oYYYoo....oooo .oYyYYYYooooooO. oYYYYoYYYooooOo. ooYoooooooooOSOo sOooooooooOOSSoO "
+                  "SSOOOOOOOSSSSSSs SyyOSyyOyySSLLLs SOyyOyyOyyOLwwLG yyOyyOyyOyyLwLLG OyyOyyyOyyOyLLGS yOyyOyyyOyyyOSSd "
+                  ".yyOyyOyyOOyydd. ..yyOyyOyySddd.. ....SSSSSddd....",
+    "burger": ".......XX....... ....xbxbXbx..... ..bbxbbxbbbxbb.. .bbbbbbbbbbbbbb. .bbbbbbbbbbbbBB. .OBBBBBBBBBBBBO. "
+              "..rrrrrvwvrrrr.. .LLLLLLLLLLLLLL. .nLLnnLLLnnnLnn. .nnnnnGnnnnnnnN. .NNNNNNNNNNNNNN. eleelleeleelleel "
+              ".EEeeEeeeEeeEEe. SwbbbbbbbbbbbBwS sSwBBBBBBBBBBwSd .SSSSSSSSddddd..",
+    "souvlaki": ".......ll.ee.... .....ellnnmlle.. ....lenmnrnnel.. ....enmrrnmrne.. ...bwwwrwwwnwb.. ...bbwwwwwwwbb.. "
+                "...bbbwwbwwbbB.. ss.xbObbwbbbB.dd sSSbbbbbbbObBSSd SSSSbbObbbbBSSSd SsSdwwwbbwwgSSSd SSSdwgwwwgwgSSSd "
+                ".SsSdwwgwwgdSSd. .SSsdwgwwwgdSdd. ...SSdwwwgddd... ......SSSdd.....",
+    "greek_salad": "......ll........ ...lelluUle..... ..ellwwuurrle... .lrrwwwwlrrlel.. leruUwwlwwlleel. wluulvlwwwwruUlw "
+                   "wellrrvlwwluuelw wwlerrlvlelrllww gwwllellrrlelwwg" + _BOWL,
+    "steak_sanga": ".......XX....... .......XB....... ..oooooXBoooo... .oYYnYYYnYYYnYo. .oYnYYYnYYYnYYo. oYnYYYnYYYnYYYYo "
+                   "xxxxxxxxxxxxxxxX OOOOOOOOOOOOOOOO eleelleeleelleel .rrrrRrrrrRrrrr. mnnnnnnnnnnnnnnN nPPPPPPPPPPPPPPN "
+                   "NNNNNNNNNNNNNNNN SxxxxxxxxxxxxxXd sSXXXXXXXXXXXXdd ..SSSSSSSSdddd..",
+    "pasta": "......eEe....... ....yyEeEyy..... ..yyYwwewwyYy... .yYywwwwwwwyYyy. wyYwwewwwwewyYyw wyyYwwwwewwwYyyw "
+             "wwyYywwwwwwyYyww gwwyyYYyyYYyywwg" + _BOWL,
+    "roast_chicken": "..............ww ....mnnnn....www ..mhhnnnnnn.NBw. .mhnnnnNnnnnNB.. .nnnnNnnnnnnN... .nnnnnnnNnnNNS.. "
+                     ".NnnnnNnnnNNSSs. lNNnnnnnnNNSSSSs elNNNNNNNyyOSSSS leyyOyyOyOyyOSSS elOyyOyyOyyOyySd SyyOyyOyyOyyOySd "
+                     ".SyyOyyOyyOyydd. ..SSyyOyySSddd.. ....SSSSSddd....",
+}
+# topping stamps for the 18 pixel pizzas, and where they go
+STAMPS = {"ham": "pp pP", "pineapple": "LL LM", "chicken": "xxx .xW", "prawns": "qq. .rq qq.", "lemon": "LLL LwL LLL"}
+STAMP_AT = [(7, 7), (4, 4), (10, 4), (4, 10), (10, 10), (7, 2), (2, 7), (12, 7), (7, 12)]
+GF_BADGE = "iiiiiiiii iwwwiwwwi iwiiiwiii iwiwiwwii iwiwiwiii iwwwiwiii iiiiiiiii"
+
+
+def _sprite(art, inks=INKS):
+    rows = art.split()
+    out = pygame.Surface((len(rows[0]), len(rows)), pygame.SRCALPHA)
+    for y, row in enumerate(rows):
+        for x, ch in enumerate(row):
+            if ch != ".":
+                out.set_at((x, y), inks[ch])
+    return out
+
+
+def _framed(img, n):
+    """Centre a sprite in an n x n box and outline it."""
+    out = pygame.Surface((n, n), pygame.SRCALPHA)
+    img = pixel.outline(img, OUTLINE)
+    out.blit(img, ((n - img.get_width()) // 2, (n - img.get_height()) // 2))
+    return out
+
+
+def _tiny_item(kind, state):
+    art = TINY_COOKED[kind] if kind in TINY_COOKED and state != "raw" else TINY[kind]
+    if state != "burnt":
+        inks = INKS if state == "cooked" or kind != "chips" else {**INKS, "y": (255, 246, 216), "Y": (238, 220, 168), "o": (196, 172, 116)}
+        return _sprite(art, inks)
+    inks = {ch: INKS["j"] if sum(c) > 560 else INKS["J"] if sum(c) > 300 else (40, 34, 36) for ch, c in INKS.items()}
+    img = _sprite(art, inks)
+    for x, y in ((3, 3), (4, 4), (6, 2)):
+        img.set_at((x, min(y, img.get_height() - 1)), INKS["z"])
+    return img
+
+
+def _small_pizza(recipe_id):
+    """16 pixel pizza on its pan: browned cheese with big readable toppings."""
+    out = _sprite(" ".join(["." * 16] * 16))
+    for y in range(16):
+        for x in range(16):
+            dx, dy = x - 7.5, y - 7.5
+            r = math.hypot(dx, dy)
+            if r > 8.1:
+                continue
+            if r > 7.0:
+                ch = "s" if dx + dy < -4 else "d" if dx + dy > 6 else "S"
+            elif r > 5.7:
+                ch = "O" if (x * 5 + y * 3) % 7 == 0 else "o" if dx + dy > 0 else "Y"
+            else:
+                ch = "YoYyYYrYoYY"[(x * 7 + y * 4 + x * y) % 11]
+            out.set_at((x, y), INKS[ch])
+    tops = [t for t in RECIPES[recipe_id][2] if t in STAMPS]
+    for i, (x, y) in enumerate(STAMP_AT):
+        out.blit(_sprite(STAMPS[tops[i % len(tops)] if i % 4 != 3 else tops[0]]), (x, y))
+    for x, y in ((6, 5), (9, 9), (5, 11), (11, 7)):
+        if "chicken" not in tops:
+            out.set_at((x, y), INKS["e"])
+    if "chicken" in tops:
+        for x in range(2, 14):
+            for y0 in (5, 9, 13):
+                y = y0 - x // 4
+                if math.hypot(x - 7.5, y - 7.5) < 5.8 and x % 6 != 5:
+                    out.set_at((x, y), INKS["N"])
+    return out
+
+
+def _add_badge(img, centre=False):
+    tag = pixel.outline(_sprite(GF_BADGE), WHITE)
+    if img.get_width() >= 56:
+        tag = pygame.transform.scale(_sprite(GF_BADGE), (18, 14))
+        tag = pixel.outline(tag, WHITE)
+    w, h = img.get_width() - tag.get_width(), img.get_height() - tag.get_height()
+    img.blit(tag, (w // 2, h // 2) if centre else (w, h))
+    return img
+
+
 # ====================================================================== output
-_PREMUL = hasattr(pygame.Surface, "premul_alpha")
-_FLAGS = pygame.BLEND_PREMULTIPLIED if _PREMUL else 0
+_BAYER = [(b - 7.5) / 7.5 for b in (0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5)]
 
 
-def _render(key, w, h, draw):
-    """Cached w x h picture; draw(canvas) works in output pixels centred on 0, 0."""
+def _paint(n, m, draw, dither=0):
+    """n x m art pixels painted by draw(canvas), whose units are art pixels centred on 0, 0."""
+    ap = 6 if max(n, m) <= 32 else 4
+    big = pygame.Surface((n * ap, m * ap), pygame.SRCALPHA)
+    draw(Canvas(big, (ap, 0, 0, ap), (n * ap / 2, m * ap / 2), ap))
+    lo = pygame.image.tostring(pygame.transform.smoothscale(big.premul_alpha(), (n, m)), "RGBA")
+    nudge = [round(b * dither) for b in _BAYER]
+    out = []
+    for i, (r, g, b, a) in enumerate(zip(lo[::4], lo[1::4], lo[2::4], lo[3::4])):
+        if a < 120:
+            out.append(b"\0\0\0\0")
+            continue
+        d = nudge[i // n % 4 * 4 + i % n % 4]
+        out.append(pixel.nearest(*(min(255, max(0, v * 255 // a + d)) for v in (r, g, b))))
+    return pygame.image.frombuffer(b"".join(out), (n, m), "RGBA").copy()
+
+
+def _cached(key, make):
     img = _cache.get(key)
-    if img is not None:
+    if img is None:
+        img = _cache[key] = make()
+        while len(_cache) > _CACHE_MAX:
+            _cache.popitem(last=False)
+    else:
         _cache.move_to_end(key)
-        return img
-    ss = SS if max(w, h) <= 220 else 3 if max(w, h) <= 400 else 2
-    big = pygame.Surface((w * ss, h * ss), pygame.SRCALPHA)
-    draw(Canvas(big, (ss, 0, 0, ss), (w * ss / 2, h * ss / 2)))
-    if _PREMUL:                      # keeps edges free of dark fringes
-        big = big.premul_alpha()
-    img = pygame.transform.smoothscale(big, (w, h))
-    _cache[key] = img
-    while len(_cache) > _CACHE_MAX:
-        _cache.popitem(last=False)
     return img
 
 
 def _blit(surf, img, cx, cy):
-    surf.blit(img, (round(cx - img.get_width() / 2), round(cy - img.get_height() / 2)), special_flags=_FLAGS)
+    surf.blit(img, (pixel.snap(cx - img.get_width() / 2), pixel.snap(cy - img.get_height() / 2)))
 
 
 def _key(item):
     return (item.kind, item.state, tuple(getattr(item, "toppings", None) or ()))
 
 
-def _draw_kind(c, kind, state, toppings, px):
-    if kind == "pizza":
-        pizza(c, toppings, state, False, max(12, min(19, 900 / px)))
-    elif kind in ING_ART:
-        ING_ART[kind](c.at(*FIT.get(kind, (0, 0, 1))), state)
+def _food(kind, state, toppings, n):
+    """Outlined, un-enlarged sprite of an item in an n x n box."""
+    if n <= 14 and kind in TINY:
+        img = _framed(_tiny_item(kind, state), n)
+        return _add_badge(img, True) if kind == "gf_dough" else img
+
+    def draw(c):
+        c = c.at(0, 0, (n - 2) / 100)
+        if kind == "pizza":
+            pizza(c, toppings, state)
+        elif kind in ING_ART:
+            ING_ART[kind](c.at(*FIT.get(kind, (0, 0, 1))), state)
+    img = pixel.outline(_paint(n - 2, n - 2, draw, 5 if n > 30 else 0), OUTLINE)
+    if kind == "gf_dough" or "gf_dough" in toppings:
+        _add_badge(img, kind == "gf_dough")
+    return img
 
 
-def _item_img(kind, state, toppings, size):
-    size = max(4, int(round(size)))
-    return _render(("i", kind, state, toppings, size), size, size,
-                   lambda c: _draw_kind(c.at(0, 0, size / 100), kind, state, toppings, size))
+def _dish(recipe_id, gf, n):
+    if n <= 22:
+        img = _framed(_sprite(SMALL[recipe_id]) if recipe_id in SMALL else _small_pizza(recipe_id), n)
+    else:
+        img = pixel.outline(_paint(n - 2, n - 2, lambda c: DISH_ART[recipe_id](c.at(0, 0, (n - 2) / 100), gf, n),
+                                   5 if n > 30 else 0), OUTLINE)
+    return _add_badge(img) if gf else img
+
+
+def _art_size(size):
+    return max(8, int(round(size / PX)))
+
+
+def _draw_kind(surf, kind, state, toppings, cx, cy, size):
+    n = _art_size(size)
+    _blit(surf, _cached((kind, state, toppings, n), lambda: pixel.enlarge(_food(kind, state, toppings, n))), cx, cy)
 
 
 def draw_item(surf, item, cx, cy, size):
-    _blit(surf, _item_img(*_key(item), size), cx, cy)
+    _draw_kind(surf, *_key(item), cx, cy, size)
 
 
 def draw_ingredient(surf, ing_id, state, cx, cy, size):
-    _blit(surf, _item_img(ing_id, state, (), size), cx, cy)
+    _draw_kind(surf, ing_id, state, (), cx, cy, size)
 
 
 def draw_dish(surf, recipe_id, gf, cx, cy, size):
-    size = max(4, int(round(size)))
-    _blit(surf, _render(("d", recipe_id, bool(gf), size), size, size,
-                        lambda c: DISH_ART[recipe_id](c.at(0, 0, size / 100), bool(gf), size)), cx, cy)
+    n, gf = _art_size(size), bool(gf)
+    _blit(surf, _cached(("dish", recipe_id, gf, n), lambda: pixel.enlarge(_dish(recipe_id, gf, n))), cx, cy)
 
 
 def _finished(keys):
@@ -1354,72 +1750,61 @@ def _finished(keys):
     kinds = sorted(k[0] for k in keys)
     for rid, rec in RECIPES.items():
         if not rec[4] and kinds == sorted(rec[2]):
-            if all(st == "cooked" or k not in ("fish", "chips", "patty", "steak", "lamb", "roast", "pasta")
-                   for k, st, _ in keys):
+            if all(st == "cooked" or not INGREDIENTS[k][1] for k, st, _ in keys):
                 return rid
     return None
 
 
-def _platter(c, w, h):
-    """Long oval serving plate."""
-    rx, ry = w / 2, h / 2
-    c.soft(1, 4, rx, ry, 110)
-
-    def oval(k, dy=0):
-        return [(math.copysign(abs(math.cos(a)) ** 0.72, math.cos(a)) * (rx - k),
-                 math.copysign(abs(math.sin(a)) ** 0.85, math.sin(a)) * (ry - k) + dy)
-                for a in (i * math.tau / 90 for i in range(90))]
-    c.poly(oval(0, 1.8), (150, 150, 158))
-    c.poly(oval(0), (252, 251, 247))
-    c.line(oval(3), 1.2, (66, 132, 190), True)
-    c.poly(oval(8), (214, 214, 214))
-    c.poly(oval(8.6, 0.8), (244, 243, 238))
+def _platter(w, h, lip=5):
+    return pixel.outline(_paint(w - 2, h - 2, lambda c: steel(c, w / 2 - 1, h / 2 - 1.4, 0, h / 46, 0.74 if w > h else 1, lip), 5),
+                         OUTLINE)
 
 
-def _board(c, keys, w, h):
+def _part(make, *args):
+    """Un-enlarged sprites are cached too, so adding one item to a board redraws only that item."""
+    return _cached((make.__name__, *args), lambda: make(*args))
+
+
+def _board(keys, w, h):
+    """Board contents in art pixels."""
+    out = pygame.Surface((w, h), pygame.SRCALPHA)
+
+    def put(img, cx, cy=0.0):
+        out.blit(img, (round(w / 2 + cx - img.get_width() / 2), round(h / 2 + cy - img.get_height() / 2)))
     done = _finished(keys)
     if done:
-        DISH_ART[done](c.at(0, 0, (h - 2) / 100), False, h)
-        return
+        put(_part(_dish, done, False, h), 0)
+        return out
     base = next((i for i, k in enumerate(keys) if k[0] in DOUGHS), None)
-    if base is not None:
-        # pizza being built: the pizza itself, then a saucer for each topping on it
-        rest = keys[:base] + keys[base + 1:]
-        size = h - 4
-        tops = [k for k in rest if k[0] in ING_ART and INGREDIENTS[k[0]][1] is None and k[0] not in DOUGHS]
-        n = len(rest)
-        step = min(48.0 * h / 90, (w - size - 14) / n) if n else 0
-        x = -(size + n * step + (6 if n else 0)) / 2 + size / 2
-        kinds = (keys[base][0],) + tuple(k[0] for k in tops)
-        if len(kinds) > 1:
-            pizza(c.at(x, 0, size / 100), kinds, "raw", False, max(12, min(19, 900 / size)))
-        else:
-            _draw_kind(c.at(x, 0, size / 100), kinds[0], "raw", (), size)
-        x += size / 2 + 6 + step / 2
-        for kind, st, tp in rest:
-            d = min(step - 2, 46 * h / 90)
-            c.soft(x + 1, 3, d / 2 + 1, d / 2, 90)
-            c.ell(x, 1, d / 2, d / 2, (164, 164, 170))
-            c.ell(x, 0, d / 2, d / 2, (252, 251, 247))
-            c.ell(x, 0, d * 0.4, d * 0.4, (238, 236, 230))
-            _draw_kind(c.at(x, -1, d * 0.8 / 100), kind, st, tp, d * 0.8)
-            x += step
-        return
     n = len(keys)
-    size = min(h * 0.86, (w - 26) / n * 1.12)
-    step = min(size * 1.04, (w - 26 - size) / (n - 1)) if n > 1 else 0
-    _platter(c, min(w - 2, max(h * 1.7, step * (n - 1) + size + 26)), h - 6)
+    if base is not None:
+        # pizza being built: the pizza itself, then a steel saucer for each topping on it
+        rest = keys[:base] + keys[base + 1:]
+        size = h - 2
+        tops = tuple(k[0] for k in rest if k[0] in ING_ART and not INGREDIENTS[k[0]][1] and k[0] not in DOUGHS)
+        step = min(24.0 * h / 45, (w - size - 6) / (n - 1)) if rest else 0
+        x = -(size + (n - 1) * step + (3 if rest else 0)) / 2 + size / 2
+        put(_part(_food, "pizza", "raw", (keys[base][0],) + tops, size) if tops else _food(keys[base][0], "raw", (), size), x)
+        x += size / 2 + 3 + step / 2
+        d = max(8, int(min(step - 1, h * 0.52)))
+        for kind, st, tp in rest:
+            put(_part(_platter, d, d, 3), x)
+            put(_part(_food, kind, st, tp, max(8, int(d * 0.8))), x)
+            x += step
+        return out
+    size = min(h * 0.86, (w - 12) / n * 1.1)
+    step = min(size * 1.02, (w - 12 - size) / (n - 1)) if n > 1 else 0
+    need = step * (n - 1) + size + 12
+    put(_part(_platter, next(int(v) for v in (h * 1.9, h * 2.5, w) if v >= min(need, w) or v == w), h), 0)
     for i, (kind, st, tp) in enumerate(keys):
-        big = size
-        if kind == "pizza":
-            big = min(h - 4, size * 1.1)
-        _draw_kind(c.at((i - (n - 1) / 2) * step, -2, big / 100), kind, st, tp, big)
+        put(_part(_food, kind, st, tp, int(min(h - 2, size * 1.1) if kind == "pizza" else size)), (i - (n - 1) / 2) * step)
+    return out
 
 
 def draw_board_items(surf, items, rect):
     if not items:
         return
     x, y, w, h = (int(v) for v in rect)
-    keys = [_key(it) for it in items]
-    img = _render(("b", tuple(keys), w, h), w, h, lambda c: _board(c, keys, w, h))
+    keys = tuple(_key(it) for it in items)
+    img = _cached(("board", keys, w, h), lambda: pixel.enlarge(_board(keys, w // PX, h // PX)))
     _blit(surf, img, x + w / 2, y + h / 2)

@@ -4,33 +4,64 @@ import sys
 
 import pygame
 
-from . import art_food, art_scene, data as D, sim
+from . import art_food, art_scene, data as D, pixel, sim
 from .sound import Sound
 
 SAVE_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "save.json")
 
 WEB = sys.platform == "emscripten"      # running inside a browser page, see web/
 
-NAVY, CREAM, INK = (24, 62, 92), (255, 248, 232), (44, 42, 48)
-BLUE, GOLD, GREEN, RED = (38, 120, 176), (244, 180, 60), (62, 158, 92), (208, 70, 58)
+CHARCOAL, CREAM, INK = (44, 46, 52), (250, 249, 246), (40, 40, 44)
+SLATE, GOLD, GREEN, RED = (84, 90, 102), (224, 164, 74), (58, 146, 88), (178, 48, 52)
 GREY = (150, 146, 140)
 KITCHEN_Y = 348                         # below the counter top: appliances, boards and bins
+
+# Pixel fonts at their native sizes, enlarged to the art's pixel grid.
+# (largest requested size, file, native size)
+FACES = ((21, "tiny5", 8), (38, "jersey-10", 19), (999, "jersey-15", 27))
+FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
+
+
+class PixelFont:
+    def __init__(self, name, size):
+        self.face = pygame.font.Font(os.path.join(FONT_DIR, name + ".ttf"), size)
+        caps = pygame.mask.from_surface(self.face.render("H", False, (0, 0, 0))).get_bounding_rects()[0]
+        self.cap_top, self.cap_h = caps.y * pixel.PX, caps.h * pixel.PX
+        self.cache = {}
+
+    def size(self, s):
+        return self.face.size(s)[0] * pixel.PX, self.cap_h
+
+    def render(self, s, color):
+        img = self.cache.get((s, color))
+        if img is None:
+            if len(self.cache) > 400:
+                self.cache.clear()
+            img = self.cache[s, color] = pixel.enlarge(self.face.render(s, False, color).convert_alpha())
+        return img
+
 
 _fonts = {}
 
 
 def font(size):
-    if size not in _fonts:
-        _fonts[size] = pygame.font.Font(None, size)
-    return _fonts[size]
+    name, native = next((n, z) for top, n, z in FACES if size <= top)
+    if name not in _fonts:
+        _fonts[name] = PixelFont(name, native)
+    return _fonts[name]
 
 
 def text(surf, s, size, color, pos, anchor="topleft", max_w=None):
-    while max_w and size > 12 and font(size).size(s)[0] > max_w:
-        size -= 1
-    img = font(size).render(s, True, color)
-    r = img.get_rect(**{anchor: pos})
-    surf.blit(img, r)
+    """Draw text; the anchor refers to the capital letters, so centring looks right."""
+    if max_w and font(size).size(s)[0] > max_w:
+        size = next((top for top, _, _ in reversed(FACES) if top < size and font(top).size(s)[0] <= max_w), 1)
+    f = font(size)
+    r = pygame.Rect((0, 0), f.size(s))
+    setattr(r, anchor, pos)
+    if "top" in anchor:
+        r.y += 4
+    r.topleft = pixel.snap(r.x), pixel.snap(r.y)
+    surf.blit(f.render(s, color), (r.x, r.y - f.cap_top))
     return r
 
 
@@ -46,7 +77,7 @@ def wrap(s, size, width):
     return lines + [cur]
 
 
-def panel(surf, rect, color=CREAM, border=NAVY, radius=14, width=3):
+def panel(surf, rect, color=CREAM, border=CHARCOAL, radius=6, width=4):
     r = pygame.Rect(rect)
     shadow = pygame.Surface((r.w + 12, r.h + 12), pygame.SRCALPHA)
     pygame.draw.rect(shadow, (0, 0, 0, 60), (4, 6, r.w + 4, r.h + 4), border_radius=radius + 2)
@@ -58,7 +89,7 @@ def panel(surf, rect, color=CREAM, border=NAVY, radius=14, width=3):
 
 def shade(surf, alpha=150):
     s = pygame.Surface((D.W, D.H), pygame.SRCALPHA)
-    s.fill((12, 24, 38, alpha))
+    s.fill((14, 14, 18, alpha))
     surf.blit(s, (0, 0))
 
 
@@ -105,7 +136,7 @@ class App:
         jobs = []
         for ing, v in D.INGREDIENTS.items():
             states = ("raw", "cooked", "burnt") if v[1] else ("raw",)
-            jobs.append(lambda i=ing: art_food.draw_ingredient(cv, i, "raw", 80, 80, 40))
+            jobs.append(lambda i=ing: art_food.draw_ingredient(cv, i, "raw", 80, 80, 36))
             jobs.append(lambda i=ing, st=states[-1 if len(states) == 1 else 1]:
                         art_food.draw_ingredient(cv, i, st, 80, 80, 25))
             if v[1]:
@@ -270,15 +301,15 @@ class App:
                 self.finish_day()
 
     # --------------------------------------------------------------- widgets
-    def button(self, rect, label, fn, color=BLUE, size=30, enabled=True):
+    def button(self, rect, label, fn, color=SLATE, size=30, enabled=True):
         r = pygame.Rect(rect)
         over = enabled and r.collidepoint(self.mouse)
         c = color if enabled else GREY
         if over:
             c = tuple(min(255, v + 24) for v in c)
         dark = tuple(int(v * 0.68) for v in c)
-        pygame.draw.rect(self.screen, dark, r.move(0, 4), border_radius=12)
-        pygame.draw.rect(self.screen, c, r, border_radius=12)
+        pygame.draw.rect(self.screen, dark, r.move(0, 4), border_radius=6)
+        pygame.draw.rect(self.screen, c, r, border_radius=6)
         text(self.screen, label, size, (255, 255, 255), r.center, "center", r.w - 16)
         if enabled:
             self.buttons.append((r, fn))
@@ -287,6 +318,7 @@ class App:
     def draw(self):
         self.buttons = []
         getattr(self, "draw_" + self.state)()
+        pixel.snap_frame(self.screen)
 
     def draw_title(self):
         s, p = self.screen, self.progress
@@ -295,9 +327,9 @@ class App:
         y = 372
         if self.confirm_new or not started:
             panel(s, (440, y - 20, 400, 232 if WEB and not started else 292))
-            text(s, "Start over? Your save is replaced" if started else "Choose a pace", 27, NAVY,
+            text(s, "Start over? Your save is replaced" if started else "Choose a pace", 27, CHARCOAL,
                  (640, y + 6), "center", 370)
-            for i, (d, c) in enumerate((("easy", GREEN), ("normal", BLUE), ("hard", RED))):
+            for i, (d, c) in enumerate((("easy", GREEN), ("normal", SLATE), ("hard", RED))):
                 self.button((490, y + 28 + i * 60, 300, 48), d.capitalize(), lambda d=d: self.new_game(d), c)
             if started:
                 self.button((490, y + 212, 300, 42), "Back", lambda: setattr(self, "confirm_new", False), GREY, 26)
@@ -310,20 +342,20 @@ class App:
             self.button((490, y + 130, 300, 48), "How to play", lambda: self.go("help"))
             if not WEB:
                 self.button((490, y + 192, 300, 48), "Quit", lambda: setattr(self, "running", False), GREY)
-        text(s, "Unofficial fan game. M mutes" + ("." if WEB else ", F11 full screen."), 18, (255, 255, 255), (1268, 706), "bottomright")
+        text(s, "Unofficial fan game. M mutes" + ("." if WEB else ", F11 full screen."), 18, (255, 255, 255), (640, 700), "center")
 
     def draw_help(self):
         s = self.screen
         art_scene.draw_background(s, self.t, 0.2)
         shade(s)
         panel(s, (190, 50, 900, 620))
-        text(s, "How to play", 50, NAVY, (640, 92), "center")
+        text(s, "How to play", 50, CHARCOAL, (640, 92), "center")
         steps = [
             ("fish_chips", "Customers order at the counter. The bubble shows each dish and what goes in it."),
-            ("burger", "Click an ingredient to pick it up. Fry, grill, bake or boil it by clicking a free spot on the right station."),
-            ("souvlaki", "Green bar means ready: click to pick it up before it burns. Then click a board to add it. Cold ingredients go straight on a board."),
-            ("hawaiian", "Pizzas: put the base and toppings on a board, click the board, click the oven. Put the baked pizza on an empty board."),
-            ("greek_salad", "When a dish is finished its board lights up green. Click it, then click the customer. Quick service earns bigger tips."),
+            ("burger", "Click an ingredient, then click a free spot on the fryer, grill, oven or pot."),
+            ("souvlaki", "Green bar means ready. Grab it before it burns and click a tray. Cold food goes straight on."),
+            ("hawaiian", "Pizza: build it on a tray, click the tray, then the oven. Baked, it goes on an empty tray."),
+            ("greek_salad", "Finished dishes glow green. Click the tray, then the customer. Be quick for tips."),
         ]
         for i, (dish, line) in enumerate(steps):
             y = 168 + i * 78
@@ -331,8 +363,8 @@ class App:
             lines = wrap(line, 25, 720)
             for j, l in enumerate(lines):
                 text(s, l, 25, INK, (322, y + (j - len(lines) / 2) * 26 + 13), "midleft")
-        text(s, "Right click or Space: put down    X: bin it    1-4: boards    R: recipes    Esc: pause",
-             22, BLUE, (640, 560), "center")
+        text(s, "Right click or Space: put down    X: bin it    1-4: trays    R: recipes    Esc: pause",
+             20, SLATE, (640, 560), "center")
         self.button((490, 592, 300, 52), "Got it", lambda: self.go("intro"), GREEN)
 
     def draw_intro(self):
@@ -340,11 +372,11 @@ class App:
         art_scene.draw_background(s, self.t, 0.0)
         shade(s)
         panel(s, (240, 60, 800, 600))
-        text(s, f"Day {day} - {D.DAY_NAMES[(day - 1) % 7]}", 54, NAVY, (640, 108), "center")
+        text(s, f"Day {day} - {D.DAY_NAMES[(day - 1) % 7]}", 54, CHARCOAL, (640, 108), "center")
         target = sim.Game(day=day, difficulty=self.progress["difficulty"]).target
         text(s, f"Earn ${target} today, after ingredient costs", 30, INK, (640, 152), "center")
         new = [r for r, v in D.RECIPES.items() if v[3] == day]
-        text(s, "New on the menu" if new else "Today's menu favourites", 32, BLUE, (640, 206), "center")
+        text(s, "New on the menu" if new else "Today's menu favourites", 32, SLATE, (640, 206), "center")
         show = new or D.unlocked_recipes(day)[-3:]
         step = 720 // len(show)
         for i, r in enumerate(show):
@@ -366,8 +398,8 @@ class App:
 
     def draw_recipes(self):
         s = self.screen
-        s.fill((222, 236, 240))
-        text(s, "Recipe book", 50, NAVY, (640, 40), "center")
+        s.fill((214, 212, 208))
+        text(s, "Recipe book", 50, CHARCOAL, (640, 40), "center")
         known = D.unlocked_recipes(self.progress["day"])
         for i, (r, (name, price, _, day, pizza)) in enumerate(D.RECIPES.items()):
             x, y = 24 + (i % 2) * 622, 76 + (i // 2) * 112
@@ -394,13 +426,13 @@ class App:
         art_scene.draw_background(s, self.t, 0.0)
         shade(s)
         panel(s, (200, 60, 880, 600))
-        text(s, "Upgrades", 50, NAVY, (640, 102), "center")
+        text(s, "Upgrades", 50, CHARCOAL, (640, 102), "center")
         text(s, f"Bank: ${p['money']}", 32, GREEN, (640, 142), "center")
         for i, (uid, (name, desc, costs)) in enumerate(D.UPGRADES.items()):
             x, y = 226 + (i % 2) * 420, 172 + (i // 2) * 132
-            pygame.draw.rect(s, (236, 226, 204), (x, y, 408, 120), border_radius=12)
-            text(s, name, 30, NAVY, (x + 16, y + 14))
-            text(s, desc, 22, INK, (x + 16, y + 44))
+            pygame.draw.rect(s, (234, 226, 212), (x, y, 408, 120), border_radius=6)
+            text(s, name, 30, CHARCOAL, (x + 16, y + 14))
+            text(s, desc, 20, INK, (x + 16, y + 44))
             level = p["upgrades"].get(uid, 0)
             for k in range(len(costs)):
                 pygame.draw.circle(s, GOLD if k < level else (200, 190, 170), (x + 26 + k * 24, y + 90), 8)
@@ -420,6 +452,7 @@ class App:
         room, kitchen = self.play_layers(g, max(0.0, min(1.0, 1 - g.time_left / length)))
         s.blit(room, (0, 0), (0, 0, D.W, KITCHEN_Y))
         s.set_clip((0, 0, D.W, KITCHEN_Y))
+        art_scene.draw_staff(s, self.t, any(slot.item for slots in g.stations.values() for slot in slots))
         for i, c in enumerate(g.customers):
             if c:
                 art_scene.draw_customer(s, c.look, D.CUSTOMER_X[i], D.COUNTER_Y + 8, c.mood, c.state, self.t)
@@ -448,7 +481,7 @@ class App:
                 if slot.item:
                     self.draw_cook_bar(r, slot.progress)
                 if active and r.collidepoint(m) or self.can_cook(name, slot):
-                    pygame.draw.rect(s, GOLD, r, 3, border_radius=10)
+                    pygame.draw.rect(s, GOLD, r, 3, border_radius=6)
 
         if hit(D.TRASH_RECT, m):
             s.set_clip(D.TRASH_RECT)            # the open lid must not sit on top of the closed one
@@ -463,7 +496,7 @@ class App:
             if g.hand_board != i:
                 art_food.draw_board_items(s, b.items, r)
             if match:
-                pygame.draw.rect(s, GREEN, r, 4, border_radius=10)
+                pygame.draw.rect(s, GREEN, r, 4, border_radius=6)
                 label = D.RECIPES[match[0]][0] + (" (GF)" if match[1] else "")
                 tag = pygame.Rect(r.x + 6, r.bottom - 20, font(19).size(label)[0] + 12, 17)
                 pygame.draw.rect(s, GREEN, tag, border_radius=6)
@@ -475,7 +508,7 @@ class App:
                 if hit(r, m):
                     self.draw_ingredient_bin(s, ing, True)
                 if ing in wanted:
-                    pygame.draw.rect(s, GREEN, r, 3, border_radius=8)
+                    pygame.draw.rect(s, GREEN, r, 3, border_radius=4)
 
         self.draw_hud(g)
         for txt, x, y, good, age in self.popups:
@@ -483,7 +516,7 @@ class App:
             cx = max(w // 2 + 6, min(D.W - w // 2 - 6, x))
             r = pygame.Rect(0, 0, w, 28)
             r.center = (cx, max(66, y - age * 24))
-            pygame.draw.rect(s, GREEN if good else RED, r, border_radius=9)
+            pygame.draw.rect(s, GREEN if good else RED, r, border_radius=4)
             text(s, txt, 25, (255, 255, 255), r.center, "center")
 
         if active:
@@ -499,10 +532,11 @@ class App:
     def draw_ingredient_bin(self, s, ing, hover):
         x, y, w, h = D.BIN_RECTS[ing]
         art_scene.draw_bin(s, (x, y, w, h), hover, False)
-        art_food.draw_ingredient(s, ing, "raw", x + 24, y + h // 2, 40)
-        lines = wrap(D.INGREDIENTS[ing][0], 18, w - 50)
+        art_food.draw_ingredient(s, ing, "raw", x + 20, y + h // 2, 36)
+        lines = wrap(D.INGREDIENTS[ing][0], 18, w - 46)
         for j, l in enumerate(lines):
-            text(s, l, 18, INK, (x + 47, y + h // 2 + (j - (len(lines) - 1) / 2) * 14), "midleft", w - 50)
+            left = min(x + 42, x + w - 3 - font(18).size(l)[0])
+            text(s, l, 18, INK, (left, y + h // 2 + (j - (len(lines) - 1) / 2) * 16), "midleft")
 
     def play_layers(self, g, day_progress):
         """(room, kitchen) pictures. The kitchen never changes within a day; the view
@@ -563,10 +597,10 @@ class App:
         if len(c.order) == 1:
             h = 76
         pygame.draw.polygon(s, CREAM, [(x + 4, y + h - 32), (x + 4, y + h - 12), (x - 12, y + h - 8)])
-        panel(s, (x, y, w, h), CREAM, GREEN if over else NAVY, 12, 3 if over else 2)
+        panel(s, (x, y, w, h), CREAM, GREEN if over else CHARCOAL, 6, 4 if over else 2)
         for j, o in enumerate(c.order):
-            oy = y + 7 + j * 53
-            art_food.draw_dish(s, o.recipe, o.gf, x + 25, oy + 31, 36)
+            oy = y + 4 + j * 53
+            art_food.draw_dish(s, o.recipe, o.gf, x + 25, oy + 34, 36)
             name = D.RECIPES[o.recipe][0] + (" GF" if o.gf else "")
             text(s, name, 19, GREEN if o.done else INK, (x + 8, oy), max_w=w - 16)
             if o.done:
@@ -574,7 +608,7 @@ class App:
             else:
                 for k, comp in enumerate(o.components):
                     state = "cooked" if D.INGREDIENTS[comp][1] else "raw"
-                    art_food.draw_ingredient(s, comp, state, x + 62 + k * 26, oy + 31, 25)
+                    art_food.draw_ingredient(s, comp, state, x + 62 + k * 26, oy + 34, 25)
         bar = pygame.Rect(x + 8, y + h - 12, w - 16, 7)
         pygame.draw.rect(s, (214, 206, 190), bar, border_radius=3)
         col = GREEN if c.mood > 0.5 else GOLD if c.mood > 0.25 else RED
@@ -582,7 +616,7 @@ class App:
 
     def draw_hud(self, g):
         s = self.screen
-        pygame.draw.rect(s, NAVY, (0, 0, D.W, D.HUD_H))
+        pygame.draw.rect(s, CHARCOAL, (0, 0, D.W, D.HUD_H))
         cy = D.HUD_H // 2
         text(s, f"Day {g.day}  {D.DAY_NAMES[(g.day - 1) % 7]}", 28, CREAM, (16, cy), "midleft")
         if g.phase == "open":
@@ -592,23 +626,23 @@ class App:
             clock = "Doors closed - last orders"
         text(s, clock, 28, CREAM if g.time_left > 20 else GOLD, (290, cy), "midleft")
         bar = pygame.Rect(570, 9, 300, 28)
-        pygame.draw.rect(s, (14, 40, 62), bar, border_radius=10)
+        pygame.draw.rect(s, (24, 25, 29), bar, border_radius=6)
         frac = max(0, min(1, g.earned / max(1, g.target)))
         if frac > 0.04:
-            pygame.draw.rect(s, GREEN if g.goal_met else BLUE, (bar.x, bar.y, int(bar.w * frac), bar.h), border_radius=10)
+            pygame.draw.rect(s, GREEN if g.goal_met else SLATE, (bar.x, bar.y, int(bar.w * frac), bar.h), border_radius=6)
         text(s, f"Earned {money(g.earned)} / ${g.target}", 25, (255, 255, 255), bar.center, "center")
-        text(s, f"Bank {money(g.money)}", 26, GOLD, (892, cy), "midleft", 100)
+        text(s, f"Bank {money(g.money)}", 26, GOLD, (884, cy), "midleft", 110)
         if self.state == "play":
-            self.button((1000, 7, 86, 29), "Recipes", lambda: self.open_recipes("play"), BLUE, 23)
+            self.button((1000, 7, 86, 29), "Recipes", lambda: self.open_recipes("play"), SLATE, 23)
             self.button((1096, 7, 86, 29), "Sound" if not self.sound.muted else "Muted",
-                        lambda: self.sound.set_muted(not self.sound.muted), BLUE, 23)
-            self.button((1192, 7, 76, 29), "Pause", lambda: self.go("pause"), BLUE, 23)
+                        lambda: self.sound.set_muted(not self.sound.muted), SLATE, 23)
+            self.button((1192, 7, 76, 29), "Pause", lambda: self.go("pause"), SLATE, 23)
 
     def draw_pause(self):
         self.draw_play()
         shade(self.screen)
         panel(self.screen, (460, 190, 360, 350))
-        text(self.screen, "Paused", 50, NAVY, (640, 238), "center")
+        text(self.screen, "Paused", 50, CHARCOAL, (640, 238), "center")
         self.button((500, 280, 280, 52), "Resume", lambda: self.go("play"), GREEN)
         self.button((500, 348, 280, 52), "Restart day", self.start_day)
         self.button((500, 416, 280, 52), "Quit to title", lambda: self.go("title"), GREY)
@@ -632,8 +666,8 @@ class App:
             y = 206 + i * 38
             text(s, k, 30, INK, (420, y), "midleft")
             text(s, str(v), 30, INK, (860, y), "midright")
-        pygame.draw.line(s, NAVY, (420, 430), (860, 430), 3)
-        text(s, "Earned today", 34, NAVY, (420, 458), "midleft")
+        pygame.draw.line(s, CHARCOAL, (420, 430), (860, 430), 3)
+        text(s, "Earned today", 34, CHARCOAL, (420, 458), "midleft")
         text(s, f"{money(g.earned)} / ${g.target}", 34, GREEN if win else RED, (860, 458), "midright")
         if win:
             self.button((420, 510, 210, 54), "Upgrades", lambda: self.go("shop"), GOLD)

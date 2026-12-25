@@ -370,7 +370,7 @@ class Game:
             return self._error(f"Cook the {item.label.lower()} first", pos)
         if item.kind == "pizza":
             if board.items:
-                return self._error("Pizza needs an empty board", pos)
+                return self._error("Pizza needs an empty tray", pos)
         elif any(x.kind == "pizza" for x in board.items):
             return self._error("That pizza is finished", pos)
         elif len(board.items) >= MAX_BOARD_ITEMS:

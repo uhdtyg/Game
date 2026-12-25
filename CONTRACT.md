@@ -1,5 +1,5 @@
 # Module contract (georges/) — read georges/data.py first
-Python 3.10+, only dependency pygame (use API common to pygame 2 and pygame-ce). No image/audio files. Each owner edits only their own files.
+Python 3.10+, only dependency pygame (use API common to pygame 2 and pygame-ce). No image/audio files. All art sits on the 640x360 grid of pixel.py. Each owner edits only their own files.
 Units: positions are design pixels on 1280x720. States: "raw", "cooked", "burnt".
 
 ## sim.py — pure logic, NO pygame import
@@ -33,6 +33,7 @@ draw_board_items(surf, items, rect)          # partially assembled food on a pla
 ## art_scene.py
 ```
 draw_background(surf, t, day_progress)  # t seconds, 0..1. whole room, window, sea, counter back; everything y HUD_H..COUNTER_Y, and kitchen backdrop below
+draw_staff(surf, t, busy)               # staff in the room; after the background, before customers
 draw_counter(surf)                      # drawn after customers
 draw_customer(surf, look, cx, bottom, mood, state, t)   # state as in sim
 draw_station(surf, name, slots, t, unlocked_n)     # slots = list of CookSlot; appliance and slot frames, steam/smoke; NOT the food or progress bars

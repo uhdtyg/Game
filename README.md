@@ -18,16 +18,15 @@ Progress is saved in `save.json` next to `main.py`. Tests: `python -m unittest`.
 
 This is an unofficial fan game, not affiliated with the restaurant.
 
-- **From public listings and review summaries:** 111 Great Ocean Road location, cafeteria feel, ordering at a counter,
-  outdoor tables, fish and chips, Angus burger, lamb souvlaki, Greek salad, Hawaiian, BBQ chicken and seafood pizzas,
-  steak sandwich, creamy pasta, roast chicken, and gluten-free pizza bases for $2 extra.
-- **Invented:** recipes, individual prices (kept around the quoted A$20-40 per person), sign, colours and layout.
-  No photos or itemised price list could be found.
+- **From public photos and listings:** the charcoal gabled front, white lettering, tartan valance, glass rail and timber
+  tables; the "George" wall, menu boards, price discs, neon sign, chef statue, white brick and black chairs; staff polo
+  shirts; steel platters; the dishes; gluten-free pizza bases for $2 extra. All art is drawn in code; no photo is included.
+- **Invented:** every person, the recipes, the exact room layout and the prices (kept around the quoted A$20-40 per person).
 
 ## Code
 
 `georges/data.py` menu, balance and layout; `sim.py` rules (no pygame); `app.py` screens and input;
-`art_scene.py`, `art_food.py` drawing; `sound.py` synthesised audio. Module interfaces are in `CONTRACT.md`.
+`art_scene.py`, `art_food.py` drawing, on the `pixel.py` grid and palette; `sound.py` synthesised audio. Module interfaces are in `CONTRACT.md`.
 
 `georges_restaurant.html` is generated: run `python web/build.py` after changing the game. It bundles
-[Pyodide](https://pyodide.org) (MPL-2.0) and [pygame-ce](https://pyga.me) (LGPL-2.1).
+[Pyodide](https://pyodide.org) (MPL-2.0) and [pygame-ce](https://pyga.me) (LGPL-2.1). Fonts in `georges/fonts` are under the SIL Open Font License.

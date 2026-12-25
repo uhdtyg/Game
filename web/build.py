@@ -62,6 +62,8 @@ def game_zip():
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
         for p in sorted((ROOT / "georges").glob("*.py")):
             z.write(p, f"georges/{p.name}")
+        for p in sorted((ROOT / "georges/fonts").iterdir()):
+            z.write(p, f"georges/fonts/{p.name}")
         z.write(HERE / "web_main.py", "web_main.py")
     return out.getvalue()
 

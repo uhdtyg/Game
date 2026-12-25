@@ -1011,19 +1011,150 @@ def i_cream(c, st):
             (255, 246, 216), (232, 206, 154), 3, (188, 152, 100))
 
 
+# ---- coffee bar
+def shot_glass(c, st):
+    """Espresso with its crema in a little glass."""
+    glass, line = pick(st, 0, ((226, 233, 238), (104, 112, 122)), (CHAR_HI, CHAR_LO))
+    body = smooth([(-29, -33), (-27, 0), (-21, 33), (-12, 37), (12, 37), (21, 33), (27, 0), (29, -33)], False)
+    c.line(body, 1.3, line, True)
+    c.poly(body, glass)
+    drink = smooth([(-24, -20), (-22, 4), (-17, 25), (-9, 28), (9, 28), (17, 25), (22, 4), (24, -20)], False)
+    with c.clip(drink, pick(st, 0, (58, 28, 16), CHAR_LO)) as k:
+        k.soft(-8, 8, 12, 24, 170, pick(st, 0, (118, 62, 32), CHAR))
+        k.poly(rbox(-40, -34, 80, 22, 3), pick(st, 0, (196, 126, 62), CHAR))
+        k.tex(pick(st, 0, (232, 176, 104), CHAR_HI), 14, 0.5, 0.7, 3, 230)
+        if st == "burnt":
+            cracks(k, 4, 18, 4)
+    c.ell(0, -20, 24, 6, pick(st, 0, (226, 164, 92), CHAR))
+    c.ell(0, -33, 29, 7, line)
+    c.ell(0, -33, 27.5, 5.8, mix(glass, WHITE, 0.4))
+    c.ell(0, -32, 23, 3.6, glass)
+    c.line([(-21, -18), (-17, 18)], 3.4, pick(st, 0, WHITE, CHAR_HI))
+    c.line([(20, -14), (17, 8)], 1.8, pick(st, 0, WHITE, CHAR_HI))
+
+
+def i_coffee(c, st):
+    if st != "raw":
+        shot_glass(c, st)
+        return
+    # portafilter heaped with fresh grounds
+    c.line([(16, 3), (45, 17)], 15, (22, 20, 24))
+    c.line([(18, 2), (44, 15)], 10, (62, 58, 64))
+    c.line([(22, 0), (40, 9)], 2.6, (132, 130, 138))
+    c.line([(-14, 14), (-14, 30)], 9, (72, 76, 84))
+    c.line([(-14, 14), (-14, 29)], 6, (190, 196, 204))
+    steel_cup(c.at(-12, 0, 0.84), smooth([(-42, -8), (-39, 14), (-24, 26), (24, 26), (39, 14), (42, -8)], False))
+    c.ell(-12, -7, 36, 13, (72, 76, 84))
+    c.ell(-12, -7, 35, 12, (240, 243, 246))
+    heap = rough(smooth([(-44, -7), (-34, -20), (-20, -31), (-4, -31), (10, -20), (20, -7), (6, 1), (-12, 3), (-30, 1)]), 0.8, 3)
+    c.solid(heap, (112, 64, 36), (52, 26, 14), 9, (38, 18, 10))
+    with c.clip(heap, (0, 0, 0, 0)) as k:
+        k.bump(24, 6, (166, 104, 62), (44, 22, 12), 0.8)
+
+
+def i_milk(c, st):
+    if st == "raw":
+        blue, blo, edge = (62, 124, 204), (34, 78, 146), (92, 104, 124)
+        front, side = [(-26, -12), (8, -12), (8, 42), (-26, 42)], [(8, -12), (27, -16), (27, 37), (8, 42)]
+        c.line([(-26, -12), (-20, -36), (15, -38), (27, -16), (27, 37), (8, 42), (-26, 42)], 1.4, edge, True)
+        c.poly(front, WHITE)
+        c.poly(side, (206, 211, 220))
+        c.poly([(-26, -12), (-19, -33), (13, -33), (8, -12)], (240, 242, 246))
+        c.poly([(8, -12), (13, -33), (27, -16)], (180, 187, 200))
+        c.poly([(-20, -42), (14, -44), (14, -33), (-20, -32)], (250, 250, 252))
+        c.line([(-20, -33), (14, -34)], 1.6, (150, 158, 174))
+        c.poly([(-26, 2), (8, 2), (8, 30), (-26, 30)], blue)
+        c.poly([(8, 2), (27, -2), (27, 25), (8, 30)], blo)
+        c.poly(smooth([(-9, 6), (-2, 17), (-4, 24), (-9, 26), (-14, 24), (-16, 17)]), WHITE)      # milk drop
+        c.line([(8, -10), (8, 40)], 1.2, (150, 158, 174))
+        return
+    burnt = st == "burnt"
+    foam, flo = pick(st, 0, ((255, 253, 246), (222, 210, 190)), (CHAR, CHAR_LO))
+    c.curve([(-22, -8), (-42, -8), (-42, 16), (-24, 24)], 8, (72, 76, 84))
+    c.curve([(-22, -8), (-41, -8), (-41, 15), (-24, 23)], 5.4, CHAR_HI if burnt else (190, 196, 204))
+    jug = smooth([(-22, -18), (-24, -4), (-30, 14), (-28, 34), (-14, 42), (16, 42), (32, 34), (34, 14), (27, -4), (26, -18)])
+    steel_cup(c, jug)
+    with c.clip(jug, (0, 0, 0, 0)) as k:
+        if burnt:
+            k.poly(rbox(-50, -40, 100, 90, 2), (*CHAR, 190))
+            cracks(k, 5, 24, 5)
+        else:
+            k.poly([(-50, 9), (50, 9), (50, 20), (-50, 20)], (62, 124, 204))
+            k.poly([(12, 9), (50, 9), (50, 20), (12, 20)], (34, 78, 146))
+            k.poly([(-22, 9), (-14, 9), (-14, 20), (-22, 20)], (150, 192, 240))
+    c.solid(smooth([(-25, -20), (0, -14), (24, -17), (45, -25), (30, -29), (0, -30), (-24, -28)]), (236, 239, 243), (150, 158, 168), 3, (72, 76, 84))
+    dome = smooth([(-24, -22), (-23, -34), (-10, -44), (6, -45), (21, -38), (30, -25), (14, -18), (-8, -17)])
+    c.solid(dome, foam, flo, 7, (40, 36, 36) if burnt else (168, 156, 140))
+    with c.clip(dome, (0, 0, 0, 0)) as k:
+        if burnt:
+            cracks(k, 2, 20, 3)
+            return
+        for x, y, r in ((-12, -28, 3), (2, -24, 2.4), (13, -31, 3), (-2, -36, 2.2), (20, -25, 2)):
+            k.ell(x, y, r, r * 0.8, (226, 214, 196))
+            k.ell(x - 0.7, y - 0.7, r * 0.6, r * 0.45, WHITE)
+
+
+def i_choc(c, st):
+    """Glass shaker of chocolate powder with a steel lid."""
+    edge = (44, 20, 12)
+    jar = smooth([(-24, -12), (-27, 0), (-27, 34), (-20, 41), (20, 41), (27, 34), (27, 0), (24, -12)])
+    c.solid(jar, (138, 78, 44), (74, 36, 20), 10, edge)
+    with c.clip(jar, (0, 0, 0, 0)) as k:
+        k.tex((178, 112, 66), 24, 0.55, 0.75, 4, 200)
+        k.line([(-20, -6), (-20, 32)], 4, (226, 176, 134))
+        k.poly(rbox(-13, 6, 30, 21, 3), (252, 243, 224))
+        k.solid(smooth([(-6, 17), (-2, 11), (6, 11), (10, 17), (6, 22), (-2, 22)]), (112, 58, 32), (70, 34, 18), 3)
+    lid = smooth([(-27, -12), (-26, -25), (-15, -38), (0, -42), (15, -38), (26, -25), (27, -12), (0, -8)])
+    c.solid(lid, (206, 212, 220), (112, 118, 128), 9, (62, 66, 74))
+    c.line([(-25, -16), (25, -16)], 2.4, (104, 110, 120))
+    c.line([(-19, -27), (-10, -35)], 3, WHITE)
+    for x, y in ((-10, -26), (0, -30), (10, -26), (1, -21), (-5, -35), (8, -35), (18, -22)):
+        c.ell(x, y, 2.6, 2.2, (70, 34, 20))
+
+
+def china(c, y, rx, ry, foot):
+    """White cafe cup on its saucer; the opening is centred on (0, y)."""
+    edge = (140, 134, 128)
+    c.ell(0, foot + 3.4, 47.5, 12.6, edge)
+    c.ell(0, foot + 2, 47, 12, WHITE)
+    c.ell(0, foot + 3, 38, 8.6, (214, 208, 200))
+    c.ell(0, foot + 3.8, 36, 7.6, (240, 237, 231))
+    c.soft(4, foot + 2, 30, 7, 130, (84, 72, 62))
+    hx, hy = rx * 0.88, y + (foot - y) * 0.3
+    for w, col in ((9, edge), (6, (244, 242, 237))):
+        c.curve([(hx, hy - 6), (48 - w * 0.5, hy - 5), (46 - w * 0.5, hy + 9), (hx * 0.8, hy + 13)], w, col)
+    body = smooth([(-rx, y), (-rx * 0.95, y + (foot - y) * 0.42), (-rx * 0.62, foot - 3), (-rx * 0.34, foot + 3), (rx * 0.34, foot + 3),
+                   (rx * 0.62, foot - 3), (rx * 0.95, y + (foot - y) * 0.42), (rx, y)], False)
+    c.line(body, 1.3, edge, True)
+    with c.clip(body, (252, 251, 248)) as k:
+        k.soft(rx * 0.7, foot - 6, rx * 0.8, (foot - y) * 0.9, 210, (178, 170, 160))
+        k.curve([(-rx * 0.84, y + ry), (-rx * 0.72, y + (foot - y) * 0.55), (-rx * 0.5, foot - 7)], 2.6, WHITE)
+    c.ell(0, y, rx + 0.6, ry + 0.6, edge)
+    c.ell(0, y, rx, ry, WHITE)
+
+
+def i_cup(c, st):
+    china(c, -17, 34, 13, 29)
+    c.ell(0, -16, 30.5, 10.4, (170, 162, 152))
+    with c.clip(ell(0, -16, 30, 10), (216, 210, 202)) as k:
+        k.soft(6, -8, 24, 8, 220, WHITE)
+
+
 ING_ART = {
     "fish": i_fish, "chips": i_chips, "patty": i_patty, "steak": i_steak, "lamb": i_lamb, "roast": i_roast,
     "pasta": i_pasta, "dough": i_dough, "gf_dough": lambda c, st: i_dough(c, st, True), "prawns": i_prawns,
     "chicken": i_chicken, "ham": i_ham, "pineapple": i_pineapple, "bun": i_bun, "bread": i_bread, "pita": i_pita,
     "lettuce": i_lettuce, "tomato": i_tomato, "cheese": i_cheese, "lemon": i_lemon, "olives": i_olives,
     "feta": i_feta, "tzatziki": i_tzatziki, "cream": i_cream,
+    "coffee": i_coffee, "milk": i_milk, "choc": i_choc, "cup": i_cup,
 }
 
 
 # (x, y, scale) nudges that keep the wider shapes inside their box
 FIT = {"fish": (0, 0, 0.97), "pineapple": (0, 0, 0.96), "cream": (0, 0, 0.95),
        "chips": (0, 1, 0.94), "roast": (-2, 0, 0.93), "pasta": (0, 0, 0.94), "prawns": (1, 1, 0.91),
-       "lettuce": (0, -1, 0.91), "lamb": (0, 0, 0.97), "olives": (0, 1, 0.97)}
+       "lettuce": (0, -1, 0.91), "lamb": (0, 0, 0.97), "olives": (0, 1, 0.97), "cup": (0, 1, 0.98),
+       "coffee": (0, 0, 0.94)}
 
 
 # ======================================================================= pizza
@@ -1313,15 +1444,6 @@ def d_fish_chips(c, gf, px):
     wedge(c, 29, 9, 0.64, -16)
 
 
-def salad_side(c):
-    """Little pile of green salad on a platter."""
-    for x, y, s, r, seed in ((-7, -3, 0.62, 20, 1), (6, -4, 0.62, -30, 2), (0, 5, 0.66, 5, 3)):
-        iceberg(c, x, y, s, r, seed)
-    leaf(c, -10, 5, 0.26, -60, dark=True)
-    onion(c, 3, -5, 0.6, 20)
-    tomato_wedge(c, 5, 6, 0.42, -10)
-
-
 def ruffle(c, x0, x1, y, h, seed=1):
     """Leafy lettuce edge hanging out of a bun or sandwich."""
     n = 64
@@ -1483,11 +1605,152 @@ def d_pasta(c, gf, px):
 
 def d_roast_chicken(c, gf, px):
     steel(c, 49.4, 38, 6)
-    salad_side(c.at(-28, 6, 0.93))
-    c.soft(3, 27, 36, 11, 150)
-    pile(c.at(3, 0), 25, 42, 8, 34, 34, 5.8, "cooked", 8)
-    c.soft(3, 4, 34, 12, 170)
-    quarter(c.at(3, -10, 0.95))
+    c.soft(2, 22, 42, 16, 140)
+    for i, (x, y, r) in enumerate(((36, -2, 20), (34, 11, -20), (-34, 13, 10), (-20, 21, -30), (22, 21, 30), (-4, 26, 5), (10, 28, -15))):
+        if i in (1, 3, 4):
+            leaf(c, x * 1.04, y + 1, 0.3, r * 3 + 90, dark=True)
+        iceberg(c, x, y, 0.74, r, i + 1)
+    for x, y, s, r in ((-28, 20, 0.52, -12), (3, 26, 0.56, 8), (32, 12, 0.5, 30)):
+        tomato_wedge(c, x, y, s, r)
+    for x, y, r in ((-12, 27, 20), (19, 22, -20)):
+        onion(c, x, y, 0.62, r)
+    c.soft(1, 3, 40, 17, 170)
+    quarter(c.at(-2, -8, 1.06))
+
+
+def d_bowl_chips(c, gf, px):
+    steel(c, 49.4, 36, 9)
+    c.soft(0, 14, 42, 26, 160)
+    pile(c, 40, 49, -17, 31, 37, 6.8, "cooked", 9)
+
+
+def d_seafood_basket(c, gf, px):
+    steel(c, 49.4, 38, 6)
+    c.soft(0, 2, 42, 14, 130)
+    fillet(c.at(-5, -15, 0.86, 3), "cooked")
+    c.soft(-14, 20, 32, 16, 150)
+    pile(c.at(-17, 0), 21, 31, 0, 29, 30, 6.0, "cooked", 6)
+    wedge(c, 34, -10, 0.46, -24)
+    c.soft(22, 18, 26, 15, 90)
+    for x, y, s, r in ((31, 7, 0.62, 14), (15, 16, 0.7, -8), (-9, 27, 0.56, -28)):
+        prawn(c, x, y, s, r)
+
+
+def d_chicken_salad(c, gf, px):
+    c = c.at(0, 0, 0.98)
+    bowl(c, (74, 104, 40))
+    for i, (x, y, r) in enumerate(((-29, -6, 10), (-17, -19, -30), (3, -23, 15), (21, -18, 40), (31, -5, -10), (-20, 9, -20), (20, 10, 25),
+                                   (0, 13, 0), (-4, -6, 60), (13, -4, -40))):
+        if i in (1, 4, 5, 6):
+            leaf(c, x * 1.05, y - 2, 0.34, r * 2, dark=True)
+        iceberg(c, x, y, 0.9, r, i + 2)
+    for x, y, r in ((-29, -4, 24), (27, -14, 200), (19, 12, -18), (-7, -22, 170)):
+        tomato_wedge(c, x, y, 0.62, r)
+    # sliced BBQ chicken: glazed edge, pale meat
+    for i, (x, y, r) in enumerate(((-13, -11, -34), (1, -13, -24), (15, -9, -14), (-15, 6, -40), (0, 4, -28), (28, 2, 8))):
+        q = c.at(x, y, 1, r)
+        q.soft(1, 5, 12, 8, 130)
+        strip = rough(smooth([(-12, 0), (-8, -6), (4, -6.5), (12, -2), (10, 5), (-4, 7), (-11, 5)]), 0.3, i)
+        q.solid(strip, (246, 212, 172), (214, 158, 108), 3, (92, 36, 14))
+        with q.clip(strip, (0, 0, 0, 0)) as k:
+            k.line(smooth([(-13, -1), (-8, -6), (4, -7), (13, -2)], False), 5.4, (150, 62, 24))
+            k.line([(-6, -5.4), (3, -6)], 1.7, (246, 176, 108))
+            k.line([(-7, 3), (6, 2)], 1, (220, 168, 122))
+
+
+def dip_tub(c, x, y, s, inside):
+    """Little steel bowl, centred on its opening."""
+    c = c.at(x, y, s)
+    c.soft(2, 15, 42, 20, 150)
+    steel_cup(c, smooth([(-40, 0), (-34, 20), (-18, 32), (18, 32), (34, 20), (40, 0)], False))
+    c.ell(0, 0, 42, 23, (72, 76, 84))
+    c.ell(0, 0, 40.6, 21.6, (242, 244, 247))
+    c.ell(0, 1, 36, 18, inside)
+    return c
+
+
+def d_dips(c, gf, px):
+    steel(c, 49.4, 38, 6)
+    k = dip_tub(c, -22, -10, 0.58, (122, 128, 136))
+    k.solid(rough(ell(0, 0, 35, 17), 0.4, 4), (254, 254, 248), (214, 224, 208), 4)
+    k.curve([(-22, 1), (-6, -9), (14, -6), (13, 3), (-2, 5)], 3, (212, 224, 204))
+    for x, y, r in ((-20, -5, 20), (-3, 1, -30), (12, -10, 60), (20, 4, 10), (-10, 10, 40)):
+        k.ell(x, y, 4.6, 2, (74, 138, 58), r)
+    k = dip_tub(c, 24, -10, 0.58, (60, 44, 40))
+    for x, y, r in ((-20, 3, 10), (18, 4, -20), (-10, -9, 30), (10, -9, -10), (-1, 6, 5), (0, -18, 15)):
+        olive(k, x, y, 0.82, r, True, x == 10 or x == -20)
+    for x, y, r in ((-28, 17, -30), (28, 17, 30), (0, 22, 0)):
+        q = c.at(x, y, 1.12, r)
+        q.soft(1, 6, 17, 13, 130)
+        tri = smooth([(0, -17), (6, -6), (16, 9), (9, 13), (0, 14), (-9, 13), (-16, 9), (-6, -6)])
+        q.solid([(a, b + 2.4) for a, b in tri], (206, 150, 86), (166, 108, 54), 2, (120, 74, 34))
+        q.poly(tri, (246, 212, 154))
+        with q.clip(tri, (0, 0, 0, 0)) as g:
+            g.tex((222, 168, 102), 14, 0.54, 0.76, 3, 200)
+            for a, b in ((-6, 7), (5, 3), (0, -7)):
+                g.ell(a, b, 2.6, 1.7, (150, 88, 40))
+
+
+def d_flat_white(c, gf, px):
+    y = -11
+    china(c, y, 39, 23, 29)
+    c.ell(0, y + 0.6, 35.6, 20, (122, 66, 34))
+    top = ell(0, y + 0.9, 35, 19.4)
+    with c.clip(top, (186, 112, 58)) as k:
+        k.soft(0, y, 35, 20, 170, (214, 146, 84))
+        k.line(top, 3, (146, 82, 42), True)
+        q = k.at(0, y + 1, 1, -16, sy=0.66)         # fern poured in the foam
+        cream, gap = (255, 247, 230), (186, 112, 58)
+        q.poly(smooth([(0, -25), (11, -17), (20, -2), (17, 14), (6, 22), (0, 27), (-6, 22), (-17, 14), (-20, -2), (-11, -17)]), cream)
+        for v in (-13, -2, 9) if not coarse(c) else (-6, 9):
+            w = 21 - abs(v) * 0.35
+            for sgn in (-1, 1):
+                q.curve([(sgn * 2, v + 6), (sgn * w * 0.6, v), (sgn * w, v - 9)], 3.4, gap)
+        q.line([(0, -24), (0, 28)], 2.4, cream)
+    c.curve([(-27, y - 12), (-14, y - 18), (4, y - 19)], 1.4, (255, 236, 206))
+
+
+def d_cappuccino(c, gf, px):
+    y = -7
+    china(c, y, 34, 12, 31)
+    c.ell(0, y + 1, 31.4, 9.8, (142, 80, 42))
+    dome = smooth([(-31, y + 1), (-32, y - 11), (-23, y - 26), (-4, y - 35), (12, y - 33), (27, y - 21), (32, y - 8), (30, y + 2),
+                   (12, y + 9), (-12, y + 9)])
+    c.solid(dome, (255, 251, 240), (220, 200, 172), 10, (160, 138, 112))
+    with c.clip([(p * 0.88, (q - y + 12) * 0.84 + y - 14) for p, q in dome], (0, 0, 0, 0)) as k:
+        k.soft(0, y - 17, 27, 17, 200, (176, 110, 66))
+        k.tex((106, 54, 28), 20, 0.46, 0.62, 5, 235)
+        k.tex((255, 251, 240), 24, 0.62, 0.74, 7, 230)
+    c.curve([(-27, y - 13), (-20, y - 24), (-8, y - 30)], 2.2, WHITE)
+
+
+def d_hot_choc(c, gf, px):
+    edge, glass = (92, 100, 110), (214, 224, 231)
+    c.ell(-4, 40, 40, 8.6, (72, 76, 84))
+    c.ell(-4, 38.8, 39.4, 8, (206, 211, 218))
+    c.ell(-4, 39.4, 31, 5.4, (150, 156, 165))
+    for w, col in ((10, edge), (6.6, glass)):
+        c.curve([(20, -12), (42, -14), (43, 14), (19, 20)], w, col)
+    c.curve([(24, -13), (40, -13), (41, 6)], 1.8, WHITE)
+    mug = smooth([(-34, -22), (-33, 6), (-28, 34), (-20, 40), (12, 40), (20, 34), (25, 6), (26, -22)], False)
+    c.line(mug, 1.4, edge, True)
+    c.poly(mug, glass)
+    drink = smooth([(-29.5, -18), (-28.5, 6), (-24, 29), (-17, 33), (9, 33), (16, 29), (20.5, 6), (21.5, -18)], False)
+    with c.clip(drink, (92, 44, 24)) as k:
+        k.soft(-14, 8, 14, 30, 190, (142, 76, 42))
+        k.soft(20, 20, 16, 34, 190, (50, 22, 12))
+        k.poly(rbox(-60, -30, 120, 20, 2), (176, 112, 70))
+    c.ell(-4, -20, 30, 8.4, edge)
+    c.ell(-4, -20, 29, 7.6, (236, 241, 245))
+    c.ell(-4, -19, 26, 6.2, (126, 68, 38))
+    pinks = ((250, 178, 186), (214, 116, 136), (150, 70, 92))
+    whites = ((255, 252, 246), (222, 210, 196), (146, 130, 116))
+    for x, y, r, (col, lo, line) in ((-19, -25, -14, whites), (12, -25, 12, whites), (-4, -23, 4, pinks), (-11, -36, 10, pinks), (5, -36, -12, whites)):
+        q = c.at(x, y, 1, r)
+        q.solid(rbox(-8.6, -7, 17.2, 14.4, 4), col, lo, 4, line)
+        q.ell(0, -5, 6.6, 2.2, mix(col, WHITE, 0.6))
+    c.line([(-28, -10), (-24, 24)], 3.4, WHITE)
+    c.line([(19, -8), (16, 14)], 1.7, (232, 214, 200))
 
 
 def d_pizza(rid):
@@ -1501,6 +1764,8 @@ DISH_ART = {
     "fish_chips": d_fish_chips, "burger": d_burger, "souvlaki": d_souvlaki, "greek_salad": d_greek_salad,
     "steak_sanga": d_steak_sanga, "pasta": d_pasta, "roast_chicken": d_roast_chicken,
     "hawaiian": d_pizza("hawaiian"), "bbq_pizza": d_pizza("bbq_pizza"), "seafood_pizza": d_pizza("seafood_pizza"),
+    "bowl_chips": d_bowl_chips, "seafood_basket": d_seafood_basket, "chicken_salad": d_chicken_salad, "dips": d_dips,
+    "flat_white": d_flat_white, "cappuccino": d_cappuccino, "hot_choc": d_hot_choc,
 }
 
 
@@ -1547,6 +1812,10 @@ TINY = {
     "feta": "....ww.... ..wwwwww.. wwwwwwwwww WwwwwwwwWg WWWwwwWggg WWgWWWgggg WWWWWWgWgg WWWgWWgggg .WWWWWggg. ...WWWg...",
     "tzatziki": "......EEE. ..wwwElwE. .wwewElxE. wwwwwwEEEw dwwewwwwwd SsSSSSSSSd .SsSSSSdd. .SssSSSdd. ..SSSddd..",
     "cream": "xx........ xxxxxxx... .sxxxxS.dd .xsSSSSS.d .xssSSdS.d .xsSSSdSd. SssSSSSdd. SssSSSSdd. SssSSSSdd. .SSSSSdd..",
+    "coffee": "..NnNN.... .NnNNnN... NNnNNNNn.. sSSSSSSd.. sSSSSSdJJJ SsSSSddJJJ .SSSddd... ..dddd.... ...NN.....",
+    "milk": "...ssss... ...wwWW... ..wwwWWW.. .wwwwwWWW. .aaaaaAAA. .awwaaAAA. .awwaaAAA. .aaaaaAAA. .wwwwwWWW. .wwwwwWWW.",
+    "choc": "...ssSS... ..sNsNSd.. .sSNSNSNd. .dddddddd. .mnnnnnnN. .mnwwwwnN. .mnwnnwnN. .mnwwwwnN. .mnnnnnnN. ..NNNNNN..",
+    "cup": "..wwwwww.. .wggWWWgw. .wwwwwwwWw .wwwwwwW.w .wwwwwwWww ..wwwwWg.. ..gwwWgg.. wwwWggWwWW .WWwwwwWg.",
 }
 TINY_COOKED = {
     "fish": "...YYY.... .YyyYYYY.o YyyyyYYYoY YyYYYYoooY oYYYYoooYo .ooooooo.O",
@@ -1556,6 +1825,8 @@ TINY_COOKED = {
     "lamb": _SKEWER.translate(str.maketrans("pPRh", "mnNh")),
     "roast": _CHOOK.translate(str.maketrans("fFhw", "omyw")),
     "pasta": "...yyyy... .yyYYYyyY. yYyyyyYyyY yyYYYyyYyo YyYoYyYyYo yYyyyYyyoY YyYYYyyYoo .ooyyYooo. ...oooo...",
+    "coffee": ".ssssssss. .sBBhBBBS. .smBBmBmS. .snnnnnnS. .snNNNNnS. .sNNNNNNS. ..sNNNNS.. ..sSSSSS.. ..ssSSSd..",
+    "milk": "...www.... .wwwwwww.. wwWwwwwWw. sSSSSSSSd. .sSSSSSdSS .sSSSSSd.S .caaaaAA.S sSSSSSSdS. sSSSSSSdd. .SSSSSdd..",
 }
 _BOWL = " .gwwwwwwwwwwwwg. .WwwwwwwwwwwWWg. ..WwwwwwwwWWWg.. ...WWwwwwWWgg... ....gggggggg...."
 SMALL = {
@@ -1576,8 +1847,27 @@ SMALL = {
     "pasta": "......eEe....... ....yyEeEyy..... ..yyYwwewwyYy... .yYywwwwwwwyYyy. wyYwwewwwwewyYyw wyyYwwwwewwwYyyw "
              "wwyYywwwwwwyYyww gwwyyYYyyYYyywwg" + _BOWL,
     "roast_chicken": "..............ww ....mnnnn....www ..mhhnnnnnn.NBw. .mhnnnnNnnnnNB.. .nnnnNnnnnnnN... .nnnnnnnNnnNNS.. "
-                     ".NnnnnNnnnNNSSs. lNNnnnnnnNNSSSSs elNNNNNNNyyOSSSS leyyOyyOyOyyOSSS elOyyOyyOyyOyySd SyyOyyOyyOyyOySd "
-                     ".SyyOyyOyyOyydd. ..SSyyOyySSddd.. ....SSSSSddd....",
+                     ".NnnnnNnnnNNSSs. lNNnnnnnnNNllSSs elNNNNNNNllexlSS lellerrlellexleS ellerrrrlelrrleS Slexlrrllexrrlld "
+                     ".SlellexllelelSd ..SSlleelleddd.. ....SSSSSddd....",
+    "bowl_chips": ".....yy..yO..... ...y.yyOyyO.yy.. ...yyOyyOyyOyyO. ..OyyOyyOyOyyOy. .yyOyyOyyOyyOyyO .OyyOyyyOyyOyyOy "
+                  "yyOyyOyyOyyOyyOy SyyOyyOyyOyyyOyS sSOyyOyyOyyOyySd SsSyyOyyOyyOySSd .SsSSyyOyySSSdd. ..SSSSSSSSSddd..",
+    "seafood_basket": "..oooo....LL.... .oYYYoooo.LwL... oYYooooooOLLLoo. ooooYYooooOooOO. SOooooooOOSSOOSs syyOyyOyyOSSSSSS "
+                      "OyyOyyOySqqqqqSs yyOyyOySqrqqrqqd yOyqqqqSqqSSSqkd OyqrqrqqqrSSSSSd yyqqSSqqqqqSSSSd .yqrSSSqkSqqrrd. "
+                      "..qqqSSSSSSSRRd. ..SSqqrrSSddd... ....SSSRRdd.....",
+    "chicken_salad": "......ll........ ...lellmmmle.... ..ellmhhnnmrrl.. .lrrmhnnmlerrel. lerrlmnmlmmmleel wlelmmllmhhnnmlw "
+                     "wemhhnmemhnnmelw wwlmnnmrrlmmelww gwwlleerrrlelwwg" + _BOWL,
+    "dips": "...ww......uu... .sswwwws.duuvud. swwewwwsdUuvuUud swwwwewSduvuUuUd dswewwSddUuUuuUd .dSSSSd..dUuUdd. "
+            "SsdddddbbdddddSs sbbbbbBbbbBbbbbd SObbbbBObbbBbObS SSbbObBbbbbBbbOd SSSbbbBbObBbbbSd .SSSbbBbbbBbbSd. "
+            "..SSSBBBbBBBdd.. ....SSSSSddd....",
+    "flat_white": "....wwwwwww..... ..wwmmmmmmmww... .wmmmwwmwwmmmw.. .wmmwwwwwwwmmwww wmmmwwwwwwwmmwWw WwmmmmwwwmmmwwWw "
+                  ".wwmmmmwmmmwwgWg .WwwwwwwwwwwWgg. ..WwwwwwwwwWg... wwwWwwwwwwWgwww. wwwwgggggggwwwwW .WwwwwwwwwwwwWW. "
+                  "...ggggggggggg..",
+    "cappuccino": ".....wwwww...... ...wwmwwnwww.... ..wmwnwmwwnmw... ..wwnwmnwmwnw... .wnwmwnwnmwwmw.. .WwwnwmwwnwmwW.. "
+                  ".gBWwwwwwwwWBg.. .wwgggggggggwwww .wwwwwwwwwwwWwgw .wwwwwwwwwwWWg.w .wwwwwwwwwwWWgww ..wwwwwwwwWWgw.. "
+                  "..gWwwwwwwWgg... wwwwwggggggwwwwW .WwwwwwwwwwwwWW. ...gggggggggg...",
+    "hot_choc": "....ww.pp....... ...wwwWpppww.... ..swwWWpPPwWs... ..snWWnpPnWWS... ..snnnnnnnnnS... ..smnnnnnnnNSsss "
+                "..smnnnnnnnNS..S ..smnnnnnnnNS..S ..smnnnnnnnNS..S ..smnnnnnnNNS.sS ..smnnnnnnNNSsS. ..ssnnnnnNNSS... "
+                "...sSNNNNNSS.... .SsssSSSSSSSSd.. ..SSSSSSSddd....",
 }
 # topping stamps for the 18 pixel pizzas, and where they go
 STAMPS = {"ham": "pp pP", "pineapple": "LL LM", "chicken": "xxx .xW", "prawns": "qq. .rq qq.", "lemon": "LLL LwL LLL"}

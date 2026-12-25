@@ -81,6 +81,14 @@ def main():
     out = ROOT / "georges_restaurant.html"
     out.write_text(page, "utf-8")
     print(f"{out} ({out.stat().st_size / 1e6:.1f} MB)")
+    # The multiplayer host as one runnable file: python3 georges_multiplayer.pyz
+    host = ROOT / "georges_multiplayer.pyz"
+    with zipfile.ZipFile(host, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in ("__init__", "data", "sim", "team", "hostlib"):
+            z.write(ROOT / f"georges/{name}.py", f"georges/{name}.py")
+        z.write(ROOT / "host.py", "__main__.py")
+        z.write(out, "georges/page.html")
+    print(f"{host} ({host.stat().st_size / 1e6:.1f} MB)")
 
 
 if __name__ == "__main__":

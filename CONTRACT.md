@@ -45,3 +45,40 @@ draw_title_exterior(surf, t)            # full 1280x720 street view for the titl
 ```
 Sound(); .play(name) ; .set_muted(bool) ; .muted ; .start_music() ; .stop_music()   # never raises, even with no audio device
 ```
+
+# Multiplayer (same Wi-Fi)
+One computer runs `python host.py` (standard library only, Python 3.9+). It owns the rules (`team.py`) and serves the browser page;
+every player, the host included, plays in a browser, which draws snapshots and sends clicks.
+
+## team.py — pure logic, built on sim.py; no pygame, no networking
+Money modes: "shared" (one bank, team goal), "mixed" (team goal, own wallets, leaderboard), "versus" (own wallets, no goal, highest profit wins the day).
+```
+class Kitchen(sim.Game):     # one multiplayer day
+  Kitchen(day, crew, mode, difficulty="normal", upgrades=None, seed=None)
+    crew: {section_id: worker_id}         # open sections only; worker_id = player id, or "bot:<section>" for a bot
+  .workers: {worker_id: Worker}           # Worker: sections(set), hand, hand_board, boards(4), unlocked(set of ingredients), stats(same keys as day_stats), .earned
+  act(worker_id, cmd, *args) -> bool      # cmd: "bin" ing | "slot" station i | "board" i | "customer" i | "trash" | "cancel". Never raises on bad input.
+  update(dt)                              # also runs the bots
+  set_bot(worker_id, True|False)          # a disconnected player's sections are run by a stand-in bot until they return; free of charge
+  .events: list of (worker_id or None, event)   # None = everyone; event tuples as in sim.py; popups about a customer/slot go to the worker concerned
+  snapshot(worker_id) -> dict             # JSON-safe, everything that worker's screen needs (format below)
+Only dishes of open sections (D.section_recipes) are ordered. A worker may only use bins, stations and dishes of their sections.
+CookSlot gets .owner (worker_id): only the owner may take cooked food out; anybody allowed on the station may clear burnt food.
+Customers order up to 3 dishes when 4+ sections are open. Customer pays each dish to the worker who serves it.
+class Match:                 # the week: wallets, bots, upgrades; between and during days
+  Match(mode, difficulty="normal", start_money=150)
+  .day .bank(shared) .wallets{pid: money} .upgrades .claims{section: pid} .bots{section: hirer pid} .week_profit{pid: total}
+  add_player(pid, name) remove_player(pid) claim(pid, section)->bool (toggles own claim; not if someone else's or a bot's)
+  hire(pid, section)->bool (toggle; charged D.. BOT_WAGE only when the day starts; refuses if the payer cannot afford all hired bots)
+  buy(pid, upgrade)->bool    # shared: bank; else own wallet, and station upgrades only by a player holding a section with that station
+  can_start()->(bool, reason) ; start_day()->Kitchen ; finish_day(kitchen)->results dict (JSON-safe, see below)
+  lobby_snapshot()->dict     # JSON-safe: day, mode, difficulty, bank, wallets, claims, bots, upgrades, upgrade upgrade_costs, target
+```
+A bot's profit minus its wage goes to its hirer (mixed/versus) or the bank (shared). Leaderboards count it for the hirer.
+results: {day, mode, target, earned, goal_met, next_day(bool), rows:[{pid,name,sections,served,revenue,tips,supplies,wages,profit,week}] best first, winner: pid|None, bank}
+In shared/mixed the day repeats when the goal is missed (takings kept); versus always moves on.
+snapshot: {day,time_left,length,phase,target,earned,mode,mine:{sections,unlocked,earned,money,hand,hand_board,boards},
+ customers:[null|{id,look,patience,max_patience,state,leave_timer,order:[{recipe,gf,done,section}]}], stations:{name:[{item,elapsed,cook_time,owner}]},
+ workers:[{id,sections,bot,earned}]}   item = null | {kind,state,toppings}
+
+## hostlib.py server, app/net client: owned by the main session

@@ -1,4 +1,5 @@
 """Browser entry point: runs the same game under Pyodide. page.html supplies `webaudio`."""
+import json
 import sys
 import types
 
@@ -32,10 +33,39 @@ pygame.mixer.pre_init = lambda *a, **k: None    # audio does not go through SDL 
 from georges import app  # noqa: E402
 
 SAVE_KEY = "georges-apollo-bay-save"
+NAME_KEY = "georges-player-name"
 app.SAVE_PATH = "/tmp/save.json"
 
 
+class Link:
+    """Connection to the multiplayer host this page was served by (see georges/net.py)."""
+
+    def connect(self):
+        js.hostLink.connect()
+
+    def close(self):
+        js.hostLink.close()
+
+    def send(self, message):
+        js.hostLink.send(json.dumps(message))
+
+    def poll(self):
+        return json.loads(js.hostLink.poll())
+
+
 class WebApp(app.App):
+    def init_multiplayer(self):
+        super().init_multiplayer()
+        self.my_name = js.saveStore.get(NAME_KEY)
+        if getattr(js.window, "GEORGES_HOST", False):
+            self.link = Link()
+
+    def ask_name(self):
+        name = js.window.prompt("Your name (up to 12 letters)", self.my_name)
+        if name and name.strip():
+            self.my_name = name.strip()[:12]
+            js.saveStore.set(NAME_KEY, self.my_name)
+
     def save(self):
         super().save()
         with open(app.SAVE_PATH, encoding="utf-8") as f:

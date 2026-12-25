@@ -1,4 +1,6 @@
 """Pure game logic for George's Restaurant. No pygame in here."""
+from __future__ import annotations
+
 import json
 import math
 import os
@@ -15,7 +17,7 @@ FIRST_CUSTOMER = 1.0        # seconds until the first customer
 LEAVE_TIME = 1.4            # how long a happy/angry customer lingers
 TIP_RATE = 0.25             # tip at full patience, as a share of the price
 WRONG_PENALTY = 0.08        # share of max patience lost on a wrong dish
-TWO_DISH_PATIENCE = 1.25    # bigger orders wait a bit longer
+EXTRA_DISH_PATIENCE = 0.25  # bigger orders wait a bit longer, per extra dish
 GF_CHANCE = 0.3
 DIFFICULTIES = {            # name: (patience factor, target factor)
     "easy": (1.35, 0.7),
@@ -47,6 +49,7 @@ class CookSlot:
     item: Item | None = None
     elapsed: float = 0.0
     cook_time: float = 0.0
+    owner: str | None = None    # who started it; only used in multiplayer
 
     @property
     def progress(self):
@@ -55,7 +58,7 @@ class CookSlot:
         return self.elapsed / self.cook_time
 
     def clear(self):
-        self.item, self.elapsed, self.cook_time = None, 0.0, 0.0
+        self.item, self.elapsed, self.cook_time, self.owner = None, 0.0, 0.0, None
 
 
 @dataclass
@@ -118,6 +121,8 @@ def _centre(rect):
 
 # ----------------------------------------------------------------------- game
 class Game:
+    who = None      # the acting worker; multiplayer (team.py) overrides this
+
     def __init__(self, day=1, money=0, upgrades=None, seed=None, difficulty="normal"):
         self.day = max(1, int(day))
         self.start_money = self.money = money
@@ -126,7 +131,7 @@ class Game:
         self.best_day = self.day
         self.rng = random.Random(seed)
         patience_mult, target_mult = DIFFICULTIES[self.difficulty]
-        self.config = D.day_config(self.day)
+        self.config = self._day_config()
         self.target = int(round(self.config["target"] * target_mult))
         self.time_left = float(self.config["length"])
         self.phase = "open"
@@ -142,7 +147,7 @@ class Game:
         self.boards = [Board() for _ in range(N_BOARDS)]
         self.hand = None
         self.hand_board = None
-        self._origin = None         # (station, i, elapsed, cook_time) of a held cooked item
+        self._origin = None         # (station, i, elapsed, cook_time, owner) of a held cooked item
         self.day_stats = dict(served=0, lost=0, revenue=0, tips=0, supplies=0, wrong=0)
         self.events = []
         self._spawn_timer = FIRST_CUSTOMER
@@ -152,11 +157,25 @@ class Game:
     def _level(self, uid):
         return int(self.upgrades.get(uid, 0))
 
-    def _sound(self, name):
-        self.events.append(("sound", name))
+    def _day_config(self):
+        return D.day_config(self.day)
 
-    def _popup(self, text, pos, good=False):
-        self.events.append(("popup", text, pos[0], pos[1], good))
+    def _emit(self, event, to=None):
+        """Queue an event for the UI. `to` is a worker id, used in multiplayer."""
+        self.events.append(event)
+
+    def _sound(self, name, to=None):
+        self._emit(("sound", name), to)
+
+    def _popup(self, text, pos, good=False, to=None):
+        self._emit(("popup", text, pos[0], pos[1], good), to)
+
+    def _count(self, key, n=1):
+        self.day_stats[key] += n
+
+    def _wanted(self, customer):
+        """Dishes of this order still to come which the acting worker makes."""
+        return [o for o in customer.order if not o.done]
 
     def _error(self, text, pos):
         self._sound("error")
@@ -165,7 +184,7 @@ class Game:
 
     def _charge(self, kind):
         cost = D.INGREDIENTS[kind][3]
-        self.day_stats["supplies"] += cost
+        self._count("supplies", cost)
         self.money -= cost
 
     def _drop_hand(self):
@@ -213,9 +232,7 @@ class Game:
                 c.patience = max(0.0, c.patience - dt)
                 if c.patience <= 0:
                     c.state, c.leave_timer = "angry", LEAVE_TIME
-                    self.day_stats["lost"] += 1
-                    self._sound("angry")
-                    self._popup("Too slow!", self._customer_pos(i))
+                    self._lose(i, c)
             else:
                 c.leave_timer -= dt
                 if c.leave_timer <= 0:
@@ -227,6 +244,11 @@ class Game:
         elif not any(self.customers):
             self.phase = "over"
 
+    def _lose(self, i, customer):
+        self._count("lost")
+        self._sound("angry")
+        self._popup("Too slow!", self._customer_pos(i))
+
     def _cook(self, dt):
         for station, slots in self.stations.items():
             for i, slot in enumerate(slots):
@@ -235,17 +257,20 @@ class Game:
                 slot.elapsed += dt
                 if slot.item.state == "raw" and slot.progress >= 1:
                     slot.item.state = "cooked"
-                    self._sound("ding")
+                    self._sound("ding", slot.owner)
                 if slot.item.state == "cooked" and slot.progress >= D.BURN_FACTOR:
                     slot.item.state = "burnt"
-                    self._sound("burn")
-                    self._popup("Burnt!", _centre(D.slot_rect(station, i)))
+                    self._sound("burn", slot.owner)
+                    self._popup("Burnt!", _centre(D.slot_rect(station, i)), to=slot.owner)
 
     def _new_order(self):
-        weights = [2 if D.RECIPES[r][3] == self.day else 1 for r in self.recipes]
-        order = [self.rng.choices(self.recipes, weights)[0]]
-        if self.rng.random() < self.config["two_dish_chance"]:
-            order.append(self.rng.choice([r for r in self.recipes if r != order[0]]))
+        meals = [r for r in self.recipes if D.SECTION_OF[r] != "coffee"]
+        weights = [2 if D.RECIPES[r][3] == self.day else 1 for r in meals]
+        order = [self.rng.choices(meals, weights)[0]]
+        if self.rng.random() < self.config["two_dish_chance"]:      # hot drinks are extras
+            extras = [r for r in self.recipes if r != order[0]]
+            weights = [1 if r in meals else 2 for r in extras]
+            order.append(self.rng.choices(extras, weights)[0])
         return [OrderItem(r, D.RECIPES[r][4] and self.day >= D.GF_UNLOCK_DAY
                           and self.rng.random() < GF_CHANCE) for r in order]
 
@@ -255,7 +280,7 @@ class Game:
             self._spawn_timer = 1.0
             return
         order = self._new_order()
-        patience = self._patience * (TWO_DISH_PATIENCE if len(order) > 1 else 1)
+        patience = self._patience * (1 + EXTRA_DISH_PATIENCE * (len(order) - 1))
         self.customers[self.rng.choice(free)] = Customer(
             self._next_id, self.rng.randrange(1 << 30), order, patience, patience)
         self._next_id += 1
@@ -302,8 +327,10 @@ class Game:
                 return False
             if slot.item.state == "raw":
                 return self._error("Still cooking", pos)
+            if slot.item.state == "cooked" and slot.owner != self.who:
+                return self._error("That's someone else's", pos)
             self.hand = slot.item
-            self._origin = (station, i, slot.elapsed, slot.cook_time)
+            self._origin = (station, i, slot.elapsed, slot.cook_time, slot.owner)
             slot.clear()
             self._sound("pickup")
             return True
@@ -325,6 +352,7 @@ class Game:
 
     def _start(self, slot, item, seconds):
         slot.item, slot.elapsed, slot.cook_time = item, 0.0, seconds * self._speed
+        slot.owner = self.who
         self._sound("sizzle")
 
     def _bake(self, station, slot, pos):
@@ -385,7 +413,7 @@ class Game:
         self._drop_hand()
         self._sound("place")
         if self.board_match(i):
-            self.events.append(("dish_ready", i))
+            self._emit(("dish_ready", i))
         return True
 
     def click_customer(self, i):
@@ -401,21 +429,24 @@ class Game:
             items = [self.hand]
         else:
             return False
-        dish = next((o for o in c.order if not o.done and _matches(items, o.recipe, o.gf)), None)
+        wanted = self._wanted(c)
+        if not wanted:
+            return self._error("Nothing from your section", pos)
+        dish = next((o for o in wanted if _matches(items, o.recipe, o.gf)), None)
         if dish is None:
             if self.hand is not None:
                 if self.hand.state == "burnt":
                     return self._error("Burnt! Put it in the bin", pos)
                 if self.hand.kind != "pizza":
                     return self._error("Plate it up first", pos)
-            self.day_stats["wrong"] += 1
+            self._count("wrong")
             c.patience = max(0.0, c.patience - c.max_patience * WRONG_PENALTY)
             raw_pizza = any(x.kind in D.DOUGHS for x in items)
             return self._error("Bake it first!" if raw_pizza else "I didn't order that!", pos)
         tip = int(round(dish.price * TIP_RATE * c.mood))
         dish.done = True
-        self.day_stats["revenue"] += dish.price
-        self.day_stats["tips"] += tip
+        self._count("revenue", dish.price)
+        self._count("tips", tip)
         self.money += dish.price + tip
         if self.hand_board is not None:
             self.boards[self.hand_board].items = []
@@ -425,7 +456,7 @@ class Game:
         self._popup(f"+${dish.price + tip}", pos, True)
         if all(o.done for o in c.order):
             c.state, c.leave_timer = "happy", LEAVE_TIME
-            self.day_stats["served"] += 1
+            self._count("served")
         return True
 
     def click_trash(self):
@@ -442,11 +473,12 @@ class Game:
         if self.phase == "over" or (self.hand is None and self.hand_board is None):
             return False
         if self.hand is not None and self.hand.state != "raw":
-            station, i, elapsed, cook_time = self._origin
+            station, i, elapsed, cook_time, owner = self._origin
             slot = self.stations[station][i]
             if slot.item is not None:
                 return self._error("No room to put it back", _centre(D.slot_rect(station, i)))
             slot.item, slot.elapsed, slot.cook_time = self.hand, elapsed, cook_time
+            slot.owner = owner
         self._drop_hand()
         self._sound("place")
         return True

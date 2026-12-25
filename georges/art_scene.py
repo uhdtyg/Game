@@ -12,11 +12,12 @@ import math
 import os
 import random
 from collections import OrderedDict
+from types import SimpleNamespace
 
 import pygame
 
 from . import data
-from .pixel import PX, enlarge, outline, pixelate, snap
+from .pixel import PX, enlarge, nearest, outline, pixelate, snap
 
 W, H = data.W, data.H
 PM = pygame.BLEND_PREMULTIPLIED
@@ -1795,8 +1796,8 @@ def _make_prop(n):
 
 
 # ------------------------------------------------------------------ stations
-_NAMES = {"fryer": "FRYER", "grill": "GRILL", "oven": "OVEN", "pot": "PASTA POTS"}
-_LAMP = {"fryer": (252, 200, 80), "grill": (238, 74, 50), "oven": (250, 142, 64), "pot": (92, 176, 220)}
+_NAMES = {"fryer": "FRYER", "grill": "GRILL", "oven": "OVEN", "pot": "PASTA", "coffee": "COFFEE"}
+_LAMP = {"fryer": (252, 200, 80), "grill": (238, 74, 50), "oven": (250, 142, 64), "pot": (92, 176, 220), "coffee": (132, 168, 76)}
 
 
 def _make_station(name, unlocked):
@@ -1811,6 +1812,11 @@ def _make_station(name, unlocked):
     cv.rect(X + 6, Y + 6, w - 12, 18, (40, 42, 49), 1)
     cv.rect(X + 6, Y + 6, w - 12, 2, (72, 75, 84))
     for i in range(3 if w > 200 else 1):
+        if name == "coffee" and i == 2:     # boiler pressure gauge
+            cv.circ(X + w - 66, Y + 15, 9, (110, 118, 128))
+            cv.circ(X + w - 66, Y + 15, 7, (250, 252, 253))
+            cv.line([(X + w - 66, Y + 15), (X + w - 62, Y + 11)], (176, 40, 46), 2)
+            break
         kx, ky = X + w - 20 - i * 23, Y + 15
         cv.circ(kx, ky + 1, 8.6, (14, 14, 18))
         cv.circ(kx, ky, 7, (186, 193, 200))
@@ -1827,7 +1833,7 @@ def _make_station(name, unlocked):
     pygame.draw.rect(tw, _LAMP[name], (0, 0, 3, 3))
     tw.set_at((0, 0), (255, 254, 250))
     s.blit(tw, (8, 8))
-    letters(s, _NAMES[name], 18 + {"fryer": 14, "grill": 14, "oven": 12, "pot": 26}[name], 10, (255, 254, 250), gap=1)
+    letters(s, _NAMES[name], 18 + {"fryer": 14, "grill": 14, "oven": 12, "pot": 14, "coffee": 17}[name], 10, (255, 254, 250), gap=1)
     return s
 
 
@@ -1919,6 +1925,7 @@ def _slot_oven(cv, x, y, w, h):
 def _slot_pot(cv, x, y, w, h):
     cx, cy = x + w / 2, y + h / 2
     cv.rect(x, y, w, h, (32, 33, 39), 4)
+    cv = Zoom(cv, min(1, (w - 2) / 78), cx, cy)
     for a in range(4):
         q = a * TAU / 4 + TAU / 8
         cv.line([(cx + 30 * math.cos(q), cy + 30 * math.sin(q)), (cx + 47 * math.cos(q), cy + 47 * math.sin(q))], (14, 14, 18), 6)
@@ -1935,7 +1942,43 @@ def _slot_pot(cv, x, y, w, h):
         cv.rect(cx + a, cy + b, q, 2, (196, 222, 226))
 
 
-_SLOTS = {"fryer": _slot_fryer, "grill": _slot_grill, "oven": _slot_oven, "pot": _slot_pot}
+def _group_head(cv, cx, y):
+    """Chrome group with a locked-in portafilter; the spouts end at y + 32."""
+    cv.rect(cx - 17, y, 34, 13, (14, 14, 18), 3)
+    cv.rect(cx - 16, y, 32, 12, (194, 201, 208), 3)
+    cv.rect(cx - 16, y, 9, 11, (250, 252, 253), 2)
+    cv.rect(cx + 8, y, 8, 11, (130, 138, 148), 2)
+    cv.rect(cx - 20, y + 12, 40, 7, (14, 14, 18), 2)
+    cv.rect(cx - 18, y + 12, 36, 5, (222, 228, 233), 2)
+    cv.rect(cx - 18, y + 15, 36, 2, (110, 118, 128))
+    cv.line([(cx + 10, y + 22), (cx + 26, y + 27)], (14, 14, 18), 8)      # handle
+    cv.line([(cx + 12, y + 21), (cx + 25, y + 25)], (92, 96, 106), 2)
+    cv.rect(cx - 13, y + 18, 26, 9, (110, 118, 128), 3)
+    cv.rect(cx - 13, y + 18, 18, 7, (206, 212, 218), 2)
+    for d in (-6, 4):
+        cv.rect(cx + d - 1, y + 26, 4, 6, (150, 158, 168))
+
+
+def _slot_coffee(cv, x, y, w, h):
+    """One group of the espresso machine: head, splash panel, steam wand and drip tray."""
+    cx = x + w // 2
+    cv.rect(x, y, w, h, (70, 76, 86), 4)
+    cv.masked(lambda c: c.rect(x + 4, y + 4, w - 8, h - 8, (255, 255, 255), 3), lambda c: (
+        c.grad(x, y, w, h, (62, 67, 77, 255), (140, 148, 158, 255)),
+        c.poly([(x + 14, y), (x + 26, y), (x + 10, y + h), (x - 2, y + h)], (150, 158, 168)),
+        c.rect(x, y, w, 6, (32, 33, 39))))
+    ty = y + h - 28
+    cv.rect(x + 2, ty, w - 4, 26, (14, 14, 18), 3)                        # drip tray
+    cv.rect(x + 4, ty, w - 8, 2, (238, 243, 247))
+    for gy in range(int(ty) + 4, int(y + h) - 6, 4):
+        cv.rect(x + 6, gy, w - 12, 2, (130, 138, 148))
+    cv.line([(x + 9, y + 6), (x + 9, y + 34), (x + 13, y + 52)], (14, 14, 18), 5)
+    cv.line([(x + 9, y + 6), (x + 9, y + 34), (x + 13, y + 52)], (222, 228, 233), 2.6)
+    cv.rect(x + 5, y + 24, 8, 10, (32, 33, 39), 2)
+    _group_head(cv, cx + 2, y + 4)
+
+
+_SLOTS = {"fryer": _slot_fryer, "grill": _slot_grill, "oven": _slot_oven, "pot": _slot_pot, "coffee": _slot_coffee}
 _BAYER = (0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5)
 
 
@@ -1957,8 +2000,50 @@ def _make_heat(name, w, h, f):
     return s
 
 
-def draw_station(surf, name, slots, t, unlocked_n):
+def _dimmed(s, k=0.42, tint=(1.0, 1.02, 1.12)):
+    """Un-enlarged art with the power off: nearly grey, dark, still on the palette."""
+    out = s.copy()
+    seen = {}
+    for y in range(s.get_height()):
+        for x in range(s.get_width()):
+            c = tuple(s.get_at((x, y)))
+            if c[3]:
+                if c not in seen:
+                    g = c[0] * 0.3 + c[1] * 0.55 + c[2] * 0.15
+                    seen[c] = nearest(*(int(min(255, (g * 0.6 + v * 0.4) * k * q + 8)) for v, q in zip(c, tint)))
+                out.set_at((x, y), seen[c])
+    return out
+
+
+def _closed_plate(s, cx, cy):
+    """Little hanging sign on un-enlarged art."""
+    x, y = int(cx) - 19, int(cy) - 6
+    for d in (8, 30):
+        pygame.draw.line(s, (14, 14, 18), (x + d, y - 4), (x + d, y))
+    pygame.draw.rect(s, (14, 14, 18), (x - 1, y - 1, 40, 15))
+    pygame.draw.rect(s, (246, 246, 244), (x, y, 38, 12))
+    pygame.draw.rect(s, (176, 40, 46), (x + 1, y + 1, 36, 10))
+    letters(s, "CLOSED", x + 19.6, y + 6, (255, 254, 250), gap=1)
+
+
+def _make_closed(name, unlocked):
+    s = _make_station(name, unlocked).copy()
     X, Y, w, h = data.STATION_RECTS[name]
+    front = {"fryer": _make_fg_fryer, "oven": _make_fg_oven}.get(name)
+    for i in range(unlocked if front else 0):
+        x, y, sw, sh = data.slot_rect(name, i)
+        s.blit(front(sw, sh), ((x - X + 4) // 2, (y - Y + 4) // 2))
+    pygame.draw.rect(s, (52, 54, 62), (8, 8, 3, 3))         # pilot lamp off
+    s = _dimmed(s)
+    _closed_plate(s, s.get_width() // 2, 42)
+    return s
+
+
+def draw_station(surf, name, slots, t, unlocked_n, closed=False):
+    X, Y, w, h = data.STATION_RECTS[name]
+    if closed:
+        show(surf, art(("closed", name, unlocked_n), lambda: _make_closed(name, unlocked_n)), X - 4, Y - 4)
+        return
     show(surf, art(("station", name, unlocked_n), lambda: _make_station(name, unlocked_n)), X - 4, Y - 4)
     for i, s in enumerate(slots):
         if not _active(s) or i >= unlocked_n:
@@ -1968,9 +2053,19 @@ def draw_station(surf, name, slots, t, unlocked_n):
             f = int(t * 4 + i) % 2
             show(surf, art(("heat", name, f), lambda: _make_heat(name, sw - 12, shh - 16, f)), x + 6, y + 8)
         elif name == "fryer":
-            _bubbles(surf, x + 12, y + 14, sw - 24, shh - 28, t, 14, (252, 226, 142), i)
-        else:
-            _ring_bubbles(surf, x + sw / 2, y + shh / 2, 27, t, i)
+            _bubbles(surf, x + 10, y + 14, sw - 20, shh - 28, t, 12, (252, 226, 142), i)
+        elif name == "pot":
+            _ring_bubbles(surf, x + sw / 2, y + shh / 2, sw * 0.34, t, i)
+        elif s.progress < 1:
+            surf.fill((238, 74, 50) if int(t * 3) % 2 else (252, 142, 104), (snap(x + sw - 12), snap(y + 10), 4, 4))
+
+
+def _pour(surf, cx, y, n, t):
+    """Two thin streams of coffee from the spouts; a lighter bead runs down each."""
+    for k, d in enumerate((-6, 4)):
+        x = snap(cx + d)
+        surf.fill((74, 34, 14), (x, snap(y), 2, n))
+        surf.fill((146, 84, 24), (x, snap(y + (t * 60 + k * 9) % (n - 4)), 2, 4))
 
 
 def _bubble(r, c):
@@ -2032,9 +2127,8 @@ def _puffs(surf, x, y, t, col, n=4, rise=46, dens=0.6, size=6, spread=7, seed=0.
         _wisp(surf, x + math.sin(ph * 5 + i * 2.1 + seed * 9) * spread, y - rise * ph, int(size * (0.5 + ph * 0.8)), dens * math.sin(ph * math.pi), col)
 
 
-def _make_fg_fryer():
+def _make_fg_fryer(w, h):
     """Rim and handle of the basket, with a few wires crossing the food."""
-    _, _, w, h = data.slot_rect("fryer", 0)
     w, h = w // 2, h // 2
     s = pygame.Surface((w, h), pygame.SRCALPHA)
     for gx in range(11, w - 6, 9):
@@ -2048,9 +2142,8 @@ def _make_fg_fryer():
     return s
 
 
-def _make_fg_oven():
+def _make_fg_oven(w, h):
     """Glass door: steel frame, handle and a dithered streak of reflection."""
-    _, _, w, h = data.slot_rect("oven", 0)
     w, h = w // 2, h // 2
     s = pygame.Surface((w, h), pygame.SRCALPHA)
     for y in range(5, h - 6):
@@ -2075,9 +2168,9 @@ def draw_station_fg(surf, name, slots, t):
         if name == "fryer":
             if on:
                 _bubbles(surf, x + 14, y + 16, sw - 28, shh - 34, t + 5, 7, (255, 236, 170), i + 3)
-            show(surf, art("fg_fryer", _make_fg_fryer), x, y)
+            show(surf, art("fg_fryer", lambda: _make_fg_fryer(sw, shh)), x, y)
         elif name == "oven":
-            show(surf, art("fg_oven", _make_fg_oven), x, y)
+            show(surf, art("fg_oven", lambda: _make_fg_oven(sw, shh)), x, y)
         if not on:
             continue
         if p >= data.BURN_FACTOR:
@@ -2085,8 +2178,217 @@ def draw_station_fg(surf, name, slots, t):
         elif p >= 1 + (data.BURN_FACTOR - 1) * 0.5:     # about to burn
             _puffs(surf, cx, cy - 8, t, (130, 134, 142), 5, 62, 0.75, 5, 9, i * 0.31, 0.6)
         else:
+            if name == "coffee":
+                if p < 1 and getattr(s.item, "kind", "") == "milk":     # the wand is frothing the jug
+                    _puffs(surf, cx - 14, cy - 8, t, (238, 243, 247), 4, 36, 0.8, 4, 5, i * 0.31, 0.9)
+                    _steam(surf, x + 14, cy - 6, t * 1.8 + i)
+                elif p < 1:                                             # espresso running into a small cup
+                    _pour(surf, x + sw // 2 - 4, y + 66, 16, t)
+                    cup = art("shot", lambda: _bitmap(["cccccccc..", "wwwwwwswww", "wwwwwwsw.w", ".wwwwsswww", "..wwss...."],
+                                                      {"c": (74, 34, 14), "w": (255, 254, 250), "s": (186, 180, 173)}))
+                    show(surf, cup, x + sw // 2 - 12, y + 82)
+                _steam(surf, cx + 16, cy - 16, t + i * 1.3)
+                continue
             for k in range(3 if name == "pot" else 2):
                 _steam(surf, cx + (k - 0.5) * 18, cy - 14, t + i * 1.3 + k * 1.9)
+
+
+# ------------------------------------------------------------- section cards
+CARD_FOOT = 56          # calm strip at the bottom of a card for the UI's text
+
+
+def _card_fryers(cv, w, v):
+    _steel(cv, 6, 18, w - 12, v, (222, 228, 233), (130, 138, 148), 3)
+    cv.rect(6, 18, w - 12, 2, (255, 254, 250))
+    sw = snap((w - 24) / 3)
+    food = []
+    for i, k in enumerate(("fish", "chips", "fish")):
+        x = 12 + i * sw
+        _slot_fryer(cv, x + 2, 26, sw - 4, v - 32)
+        food.append((k, "cooked", x + sw // 2, 26 + (v - 32) // 2, v - 40))
+    return food
+
+
+def _card_grill(cv, w, v):
+    cv.poly([(24, 0), (w - 24, 0), (w - 6, 16), (6, 16)], (110, 118, 128))       # hood
+    cv.rect(6, 16, w - 12, 5, (206, 212, 218))
+    _steel(cv, 6, 24, w - 12, v, (222, 228, 233), (130, 138, 148), 3)
+    _slot_grill(cv, 12, 28, w - 24, v - 34)
+    n = max(3, w // 68)
+    return [(("patty", "steak", "lamb")[i % 3], "cooked", 12 + (w - 24) * (i + 0.5) / n, 26 + (v - 32) / 2, v - 40) for i in range(n)]
+
+
+def _card_salads(cv, w, v):
+    cv.rect(0, 14, w, 4, (206, 212, 218))                   # glass guard on its rail
+    cv.grad(0, 18, w, 14, (134, 170, 180, 120), (134, 170, 180, 30))
+    _steel(cv, 0, 30, w, v, (222, 228, 233), (130, 138, 148), 0)
+    cv.rect(0, 30, w, 2, (255, 254, 250))
+    n = max(4, w // 56)
+    sw = (w - 12) / n
+    food = []
+    for i in range(n):
+        x = snap(6 + i * sw)
+        cv.rect(x + 2, 36, sw - 4, v - 42, (70, 76, 86), 4)
+        cv.rect(x + 4, 38, sw - 8, v - 46, (52, 54, 62), 3)
+        cv.rect(x + 4, v - 10, sw - 8, 2, (206, 212, 218))
+        k = ("lettuce", "tomato", "olives", "feta", "tzatziki")[i % 5]
+        cx, cy = x + sw / 2, 36 + (v - 42) / 2
+        food += [(k, "raw", cx, cy, v - 44)] if k == "tzatziki" else [
+            (k, "raw", cx + a, cy + b, 34) for a, b in ((-8, -10), (8, -6), (-6, 6), (8, 10))]
+    return food
+
+
+def _card_pizza(cv, w, v):
+    ox = w * 0.36
+    _bricks(cv, 0, 0, w, v + 4, 26, 11, 5, (188, 108, 82))
+    r = v * 0.94
+    for q, c in ((1.0, (74, 36, 30)), (0.94, (222, 217, 208)), (0.82, (30, 14, 12))):    # stone arch
+        cv.rect(ox - r * q, v * 0.92 - r * 0.1, r * 2 * q, v, c)
+        cv.ell(ox, v * 0.92, r * q, r * q * 0.88, c)
+    for a in range(200, 341, 20):
+        c, s = math.cos(math.radians(a)), math.sin(math.radians(a))
+        cv.line([(ox + r * 0.84 * c, v * 0.92 + r * 0.74 * s), (ox + r * 0.94 * c, v * 0.92 + r * 0.83 * s)], (150, 144, 138), 2)
+
+    def fire(c):
+        c.grad(ox - r, 0, r * 2, v, (48, 22, 16, 255), (188, 84, 34, 255))
+        for i in range(9):
+            fx, fh = ox - r * 0.7 + i * r * 0.17, r * (0.26 + 0.2 * ((i * 5) % 4) / 3)
+            for q, k in ((1, (214, 84, 36)), (0.66, (250, 142, 64)), (0.36, (255, 236, 110))):
+                c.poly([(fx - 9 * q, v * 0.72), (fx - 6 * q, v * 0.72 - fh * q * 0.6), (fx + 2, v * 0.72 - fh * q), (fx + 9 * q, v * 0.72)], k, True)
+        c.rect(ox - r, v * 0.7, r * 2, v, (176, 134, 98))
+        c.rect(ox - r, v * 0.7, r * 2, 2, (246, 208, 146))
+    cv.masked(lambda c: (c.ell(ox, v * 0.92, r * 0.79, r * 0.69, (255, 255, 255)), c.rect(ox - r * 0.79, v * 0.9, r * 1.58, v, (255, 255, 255))), fire)
+    bx, bw = snap(w * 0.69), snap(w * 0.27)                 # boxes to go
+    cv.rect(bx - 8, v - 6, bw + 20, 12, (66, 38, 22))
+    for i in range(6):
+        y, d = snap(v - 16 - i * 10), (0, 4, 0, 2, -2, 2)[i]
+        cv.rect(bx + d, y, bw, 10, (92, 90, 88))
+        cv.rect(bx + d, y, bw, 8, (246, 240, 226))
+        cv.rect(bx + d, y, bw, 2, (255, 254, 250))
+        cv.rect(bx + d + 6, y + 4, bw - 12, 2, (176, 40, 46))
+    y = snap(v - 16 - 60)
+    cv.poly([(bx + 10, y), (bx + bw - 6, y), (bx + bw + 2, y + 10), (bx + 2, y + 10)], (255, 254, 250))
+    cv.poly([(bx + 24, y + 2), (bx + bw - 20, y + 2), (bx + bw - 16, y + 8), (bx + 20, y + 8)], (176, 40, 46))
+    return [("pizza", "cooked", ox, v * 0.74, v * 0.7)]
+
+
+def _card_hot(cv, w, v):
+    px, pw = snap(w * 0.05), snap(w * 0.36)                 # pasta pot on its burner
+    cv.rect(0, v - 10, w, 20, (92, 100, 110))
+    cv.rect(0, v - 10, w, 2, (222, 228, 233))
+    for i in range(7):
+        x = px + 10 + i * (pw - 20) / 6
+        cv.poly([(x - 4, v - 8), (x, v - 18), (x + 4, v - 8)], (92, 176, 220))
+    cv.rect(px - 8, v * 0.52, pw + 16, 7, (110, 118, 128), 3)
+    cv.masked(lambda c: c.rect(px, v * 0.36, pw, v * 0.5, (255, 255, 255), 2, bl=8, br=8), lambda c: [
+        c.rect(px + i, 0, 2, v, mix((92, 100, 110), (246, 249, 251), 0.5 + 0.5 * math.cos((i / pw - 0.28) * 6.4))) for i in range(0, pw, 2)])
+    cv.rect(px - 3, v * 0.34, pw + 6, 5, (238, 243, 247), 2)
+    rx, rw = snap(w * 0.5), snap(w * 0.46)                  # rotisserie
+    cv.rect(rx, 6, rw, v, (14, 14, 18), 4)
+    _steel(cv, rx + 2, 8, rw - 4, v, (222, 228, 233), (130, 138, 148), 3)
+    cv.rect(rx + 8, 16, rw - 16, v - 20, (30, 14, 12), 2)
+    cv.grad(rx + 10, 18, rw - 20, v - 24, (188, 84, 34, 255), (74, 34, 22, 255))
+    cv.rect(rx + 12, 18, rw - 24, 3, (255, 236, 110))
+    food = [("pasta", "cooked", px + pw / 2, v * 0.3, pw * 0.72)]
+    for j in range(2):
+        y = 18 + (v - 24) * (0.29 + 0.46 * j)
+        cv.rect(rx + 8, y - 1, rw - 16, 2, (206, 212, 218))
+        food += [("roast", "cooked", rx + rw * (0.24 + 0.26 * i), y, 38) for i in range(3)]
+    return food
+
+
+def _card_coffee(cv, w, v):
+    x0, mw = snap(w * 0.05), snap(w * 0.68)
+    cv.rect(0, v - 8, w, 20, (66, 38, 22))
+    cv.rect(0, v - 8, w, 2, (184, 122, 66))
+    for i in range(int(mw // 18) - 1):                      # cups warming on top
+        x = x0 + 12 + i * 18
+        for y in (4, 10):
+            cv.rect(x, y, 14, 9, (150, 144, 138), 2)
+            cv.rect(x + 1, y, 12, 7, (255, 254, 250), 2)
+    cv.rect(x0 - 2, 17, mw + 4, v - 22, (14, 14, 18), 4)
+    _steel(cv, x0, 18, mw, v - 26, (238, 243, 247), (150, 158, 168), 3)
+    cv.rect(x0 + 6, 22, mw - 12, 12, (32, 33, 39), 2)
+    for i in range(4):
+        cv.rect(x0 + 12 + i * 8, 26, 4, 4, ((132, 168, 76), (252, 200, 80), (222, 228, 233), (222, 228, 233))[i])
+    cv.circ(x0 + mw - 18, 28, 8, (150, 158, 168))
+    cv.circ(x0 + mw - 18, 28, 6, (250, 252, 253))
+    cv.line([(x0 + mw - 18, 28), (x0 + mw - 15, 25)], (176, 40, 46), 2)
+    cv.grad(x0 + 6, 36, mw - 12, v - 52, (62, 67, 77, 255), (130, 138, 148, 255))
+    cv.rect(x0 + 6, v - 18, mw - 12, 8, (14, 14, 18), 2)
+    cv.rect(x0 + 6, v - 18, mw - 12, 2, (206, 212, 218))
+    n = max(2, int(mw // 62))
+    for q in ((i + 0.5) / n for i in range(n)):
+        cx = snap(x0 + mw * q)
+        z = Zoom(cv, 0.86, cx, 36)
+        _group_head(z, cx, 36)
+        for d in (-5, 4):
+            cv.rect(cx + d, 60, 2, v - 86, (112, 52, 28))
+        cv.rect(cx - 9, v - 28, 18, 11, (150, 144, 138), 1, bl=5, br=5)
+        cv.rect(cx - 9, v - 28, 16, 10, (255, 254, 250), 1, bl=5, br=5)
+        cv.rect(cx - 7, v - 28, 14, 2, (74, 34, 14))
+    gx = snap(w * 0.8)                                      # grinder with its hopper of beans
+    cv.poly([(gx, 10), (gx + 36, 10), (gx + 26, 38), (gx + 10, 38)], (134, 170, 180))
+    cv.poly([(gx + 4, 18), (gx + 32, 18), (gx + 25, 38), (gx + 11, 38)], (74, 34, 22))
+    cv.rect(gx - 2, 6, 40, 5, (32, 33, 39), 2)
+    cv.rect(gx + 4, 38, 28, v - 46, (32, 33, 39), 3)
+    cv.rect(gx + 6, 40, 4, v - 52, (92, 96, 106))
+    cv.rect(gx - 4, v - 34, 14, 5, (150, 158, 168), 1)
+    cv.rect(gx + 2, v - 14, 32, 7, (52, 54, 62), 2)
+    return []
+
+
+_CARDS = {"fryers": _card_fryers, "grill": _card_grill, "salads": _card_salads, "pizza": _card_pizza, "hot": _card_hot, "coffee": _card_coffee}
+
+
+def _make_card(w, h, sid, state):
+    from . import art_food                      # only the cards show food themselves
+    v = h - CARD_FOOT
+    col = data.SECTIONS[sid][3]
+    cv = Canvas(w, h, bg=(24, 25, 30))
+    for r in range(v // 12 + 1):                # black brick behind everything
+        for c in range(-1, w // 38 + 1):
+            cv.rect(c * 38 + (19 if r % 2 else 0), r * 12, 36, 10, ((36, 37, 43), (46, 48, 55), (52, 54, 62))[(r * 5 + c * 3) % 3])
+    food = _CARDS[sid](cv, w, v)
+    full = enlarge(_pix(cv.done(), 0))
+    if sid == "grill":
+        full.blit(enlarge(_make_heat("grill", w - 36, v - 42, 1)), (18, 32))
+    for kind, st, cx, cy, size in food:
+        cx, cy, size = snap(cx), snap(cy), snap(size)
+        if kind == "pizza":
+            art_food.draw_item(full, SimpleNamespace(kind=kind, state=st, toppings=["cheese", "ham", "pineapple"]), cx, cy, size)
+        else:
+            art_food.draw_ingredient(full, kind, st, cx, cy, size)
+    if sid == "fryers":
+        sw = snap((w - 24) / 3)
+        for i in range(3):
+            full.blit(enlarge(_make_fg_fryer(sw - 4, v - 32)), (14 + i * sw, 26))
+    s = pygame.transform.scale(full, (w // 2, h // 2)).convert_alpha()
+    if state == "closed":
+        s = _dimmed(s, 0.5)
+    w, h, v = w // 2, h // 2, v // 2
+    pygame.draw.rect(s, (24, 25, 30), (0, v, w, h - v))
+    edge = nearest(*(dark(col, 0.15) if state != "closed" else (70, 76, 86)))
+    pygame.draw.line(s, (14, 14, 18), (0, v), (w, v))
+    pygame.draw.line(s, edge, (0, v + 1), (w, v + 1))
+    if state == "closed":
+        _closed_plate(s, w // 2, v // 2 + 2)
+    if state == "mine":
+        pygame.draw.rect(s, (252, 200, 80), (0, 0, w, h), 2)
+        pygame.draw.rect(s, (14, 14, 18), (2, 2, w - 4, h - 4), 1)
+    else:
+        pygame.draw.rect(s, edge, (0, 0, w, h), 1)
+        pygame.draw.rect(s, (14, 14, 18), (1, 1, w - 2, h - 2), 1)
+    for x, y in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+        s.set_at((x, y), (0, 0, 0, 0))
+    return s
+
+
+def draw_section_card(surf, rect, section_id, state="open"):
+    """Lobby card of a kitchen section; state is "open", "mine" or "closed"."""
+    x, y, w, h = (int(q) for q in rect)
+    w, h = w - w % 2, h - h % 2
+    show(surf, art(("card", w, h, section_id, state), lambda: _make_card(w, h, section_id, state)), x, y)
 
 
 # --------------------------------------------------------- trays, bins, trash

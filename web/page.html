@@ -38,6 +38,27 @@ window.saveStore = {                        // storage can be blocked by browser
   set(k, v) { try { localStorage.setItem(k, v); } catch {} },
 };
 
+window.hostLink = {                         // multiplayer: talks to the host that served this page
+  ws: null, inbox: [],
+  connect() {
+    this.close();
+    const ws = this.ws = new WebSocket("ws://" + location.host + "/ws");
+    const put = m => { if (ws === this.ws) this.inbox.push(m); };
+    ws.onopen = () => put({ t: "open" });
+    ws.onclose = () => put({ t: "closed" });
+    ws.onmessage = e => {
+      const m = JSON.parse(e.data), last = this.inbox[this.inbox.length - 1];
+      if (m.t === "play" && !m.room && last && last.t === "play") {      // only the newest picture matters
+        last.snap = m.snap;
+        last.events = last.events.concat(m.events).slice(-30);
+      } else put(m);
+    };
+  },
+  close() { const ws = this.ws; this.ws = null; this.inbox = []; if (ws) ws.close(); },
+  send(text) { if (this.ws && this.ws.readyState === 1) this.ws.send(text); },
+  poll() { const all = JSON.stringify(this.inbox); this.inbox = []; return all; },
+};
+
 window.webaudio = {
   ctx: null, out: null, clips: {}, music: null, wantMusic: false, muted: false,
   async load(bytes) {                       // clips: [u32 header length][json {name:[start,count]}][int16 mono]

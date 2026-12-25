@@ -11,7 +11,13 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Python 3.10 or newer. Click ingredients, stations, boards and customers; "How to play" in the game covers the rest.
+**Together, 1-6 players on one Wi-Fi:** one person downloads `georges_multiplayer.pyz` and runs
+`python3 georges_multiplayer.pyz` (Python 3.9 or newer, nothing to install). It opens the game and prints the address
+the others type into their browsers. Pick one section or several, hire bots for the rest, or leave them closed.
+Money can be a team goal with own profits, one shared bank, or versus. If someone drops out, a bot covers until they return.
+Anyone on the same network can join while it runs, so host at home rather than on public Wi-Fi.
+
+Python 3.10 or newer for `main.py`. Click ingredients, stations, boards and customers; "How to play" in the game covers the rest.
 Progress is saved in `save.json` next to `main.py`. Tests: `python -m unittest`.
 
 ## What is real and what is invented
@@ -26,7 +32,8 @@ This is an unofficial fan game, not affiliated with the restaurant.
 ## Code
 
 `georges/data.py` menu, balance and layout; `sim.py` rules (no pygame); `app.py` screens and input;
-`art_scene.py`, `art_food.py` drawing, on the `pixel.py` grid and palette; `sound.py` synthesised audio. Module interfaces are in `CONTRACT.md`.
+`art_scene.py`, `art_food.py` drawing, on the `pixel.py` grid and palette; `sound.py` synthesised audio.
+Multiplayer: `team.py` rules and bots, `hostlib.py` server, `net.py` client, `multi.py` screens; `python host.py` runs it from source. Module interfaces are in `CONTRACT.md`.
 
-`georges_restaurant.html` is generated: run `python web/build.py` after changing the game. It bundles
+`georges_restaurant.html` and `georges_multiplayer.pyz` are generated: run `python web/build.py` after changing the game. It bundles
 [Pyodide](https://pyodide.org) (MPL-2.0) and [pygame-ce](https://pyga.me) (LGPL-2.1). Fonts in `georges/fonts` are under the SIL Open Font License.
